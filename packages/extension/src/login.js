@@ -106,10 +106,19 @@ export async function enterTextedCode(tabId, bank, { from, sendButton, sendButto
         console.log(`${bank}: asking for the code by text`);
         say("Asking for a texted code…", 0.4);
         await withDebugger(tabId, async send => {
-            await focusWhenReady(tabId, sendButton, sendButtonText);
-            await jitter(150, 300);
-            // From the page: WF's button ignores trusted Space and mouse clicks.
-            await chrome.scripting.executeScript({ target: { tabId }, func: () => document.activeElement.click() });
+            // A click before the page wires up its handlers does nothing (WF's
+            // code page can sit loading), so click again until the code box shows.
+            for (let tries = 0; ; tries++) {
+                await focusWhenReady(tabId, sendButton, sendButtonText);
+                await jitter(150, 300);
+                // From the page: WF's button ignores trusted Space and mouse clicks.
+                await chrome.scripting.executeScript({ target: { tabId }, func: () => document.activeElement.click() });
+                const deadline = Date.now() + 5000;
+                while (Date.now() < deadline && !(await present(tabId, codeBox))) await jitter(500, 0);
+                if (await present(tabId, codeBox)) break;
+                if (tries === 3) throw new Error("pressing the send-code button didn't bring up the code box");
+                console.log(`${bank}: code box didn't show; pressing the send-code button again`);
+            }
         });
         if (sms instanceof Error) throw sms;
         say("Waiting for the texted code…", 0.5);
@@ -157,6 +166,9 @@ const focusOnce = (tabId, sel, text) => chrome.scripting.executeScript({
         return `found but focus went to ${document.activeElement?.tagName}.${document.activeElement?.className}; disabled=${el.disabled}`;
     },
 }).then(([r]) => r?.result).catch(err => err.message);
+
+const present = (tabId, sel) => chrome.scripting.executeScript({ target: { tabId }, args: [sel], func: sel => !!document.querySelector(sel) })
+    .then(([r]) => r?.result).catch(() => false);
 
 // Rejects when no frame has the login form (the content script stays silent).
 const ask = (tabId, msg) => chrome.tabs.sendMessage(tabId, msg);
