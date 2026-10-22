@@ -313,14 +313,17 @@ async function importToActual(label, settings, accountId, transactions, onProgre
 
     const existing = await sendToHost("getTransactions", { settings, accountId, startDate: minDate, endDate: maxDate });
     console.log(`${label}: ${existing.length} existing transactions in Actual (${minDate} → ${maxDate})`);
+    // Date + amount only, as in importToSure: banks rename merchants after the
+    // fact (Barclays: "Sq *Yummy Future" -> "Yummy Future"), so a name in the
+    // key re-imports the row as a duplicate.
     const knownCounts = new Map();
     for (const tx of existing) {
-        const fp = `${tx.date}|${tx.amount}|${(tx.imported_payee || "Unknown").toLowerCase()}`;
+        const fp = `${tx.date}|${tx.amount}`;
         knownCounts.set(fp, (knownCounts.get(fp) || 0) + 1);
     }
     const newTxs = [];
     for (const tx of transactions) {
-        const fp = txFingerprint(tx);
+        const fp = `${tx.date}|${tx.amount}`;
         const remaining = knownCounts.get(fp) || 0;
         if (remaining > 0) {
             knownCounts.set(fp, remaining - 1);
