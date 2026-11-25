@@ -147,13 +147,14 @@ function mapBiltTransactions(rawTransactions) {
         const payee = tx.description || tx.merchant?.name || "Unknown";
         const payeeName = typeof payee === "string" ? payee.trim() : "Unknown";
         const amount = Math.round(amountNum * 100) * -1;
+        const id = tx.transactionId ?? tx.id;   // /backend/activities renamed id → transactionId
 
         transactions.push({
             date,
             amount,
             payee_name: payeeName,
             category: tx.merchant?.category || tx.displayCategory || undefined,
-            imported_id: tx.id != null ? `bilt-${tx.id}` : `bilt-${date}-${amount}-${payeeName}`,
+            imported_id: id != null ? `bilt-${id}` :`bilt-${date}-${amount}-${payeeName}`,
         });
     }
 

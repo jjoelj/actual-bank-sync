@@ -518,6 +518,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === "GET_ACTUAL_TRANSACTIONS") {
+    getStoredSettings()
+      .then((settings) => sendToHost("getTransactions", { settings, accountId: msg.accountId, startDate: msg.startDate || "1970-01-01", endDate: "9999-12-31" }))
+      .then((transactions) => sendResponse({ transactions }))
+      .catch((err) => sendResponse({ error: err.message }));
+    return true;
+  }
+
   if (msg.type === "GET_SYNC_PROGRESS") {
     sendResponse({ progress: Object.fromEntries(liveProgress) });
     return true;

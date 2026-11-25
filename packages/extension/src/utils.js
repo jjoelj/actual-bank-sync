@@ -622,18 +622,15 @@ export function reportProgress(options, ...args) {
 
 // Opens in its own minimized window so syncs stay out of sight; bringing it up
 // for a manual login takes windows.update({ state: "normal", focused: true }).
+// Created at desktop size, then minimized: a window created minimized has no
+// size, so pages lay out narrow (WF drops its sign-in box) and restoring it
+// brings back a sliver. Can flash on screen for a moment.
 // ponytail: hidden pages get timer throttling; if a bank stalls minimized, give
 // that bank a normal window again.
-export function openTabBackground(url) {
-    return new Promise((resolve, reject) => {
-        chrome.windows.create({ url, type: "normal", state: "minimized" }, (win) => {
-            if (chrome.runtime.lastError) {
-                reject(new Error(chrome.runtime.lastError.message));
-            } else {
-                resolve(win.tabs[0]);
-            }
-        });
-    });
+export async function openTabBackground(url) {
+    const win = await chrome.windows.create({ url, type: "normal", width: 1280, height: 800, focused: false });
+    await chrome.windows.update(win.id, { state: "minimized" });
+    return win.tabs[0];
 }
 
 export function onTabClose(tabId, onClose) {
@@ -783,4 +780,112 @@ function updateSyncSummary(summary, sessionId, key, metrics) {
         inflow: values.reduce((sum, item) => sum + (item.inflow || 0), 0),
         outflow: values.reduce((sum, item) => sum + (item.outflow || 0), 0),
     };
+}
+
+// Check monthly interest credits against an APY schedule.
+// groups: [[transactions, ...], ...] — one transaction list per account; accounts in
+// the same group pool their balance for the tier, and the group's interest is split
+// by balance. From poolFrom on, every account pools for one tier instead: each earns
+// apyAbove on its own balance and the top tier's extra goes to the first account.
+// SoFi did both: until 2026-08-03 the main savings account tiered alone and its
+// vaults together; from then on, one $20k across all, with the "incremental
+// interest" credited to main savings (per the Aug 2026 statement notice).
+// rates: [{ from: "YYYY-MM-DD", apy: 4.7, cap?: cents, apyAbove?: 3.3, boost?: 0.7 }],
+// each in effect from its date until the next; with a cap, only the balance up to
+// it earns apy and the rest earns apyAbove. A boost is an APY too, but SoFi adds
+// its interest rate to the base interest rate rather than adding the APYs: 3.60%
+// APY (3.54193%) + 0.70% boost (0.69777%) = 4.23970%, the "4.24%" a SoFi statement
+// shows.
+// ponytail: the boost applies to both tiers; SoFi's boosts so far had no tiers.
+// Interest accrues daily on the end-of-day balance; each group's month is rounded to
+// the cent once (for SoFi: main savings, and the vaults' combined total), with no
+// carry-over, and credited dated the month's last day. Before roundGroupsFrom the
+// whole month is rounded once instead and the credit earns on its own day — SoFi's
+// statements fit that through Oct 2025 and the group rule from Nov 2025, with no
+// notice of the change. Within the vaults SoFi rounds
+// the smaller ones and gives the leftover cent to the largest, so a single vault can
+// be a cent off its own share while the group total holds. A credit before
+// the 20th is taken as a late posting for the prior month. The credit only earns from
+// the next day. Months with nothing paid are included, so a missed payment shows up.
+// expected is null when that month predates the first rate or the account history.
+// days: per-day { date, balance, base, above } — interest (fractional cents) on the
+// balance up to the cap at apy, and over it at apyAbove; null base = no rate yet.
+// Matches SoFi's rate sheet: daily rate = interest rate / 365, where the interest
+// rate is the APY un-compounded monthly (4.70% APY -> 4.60169%). SoFi "may" use
+// 1/366 in leap years; we always use 365. Verified per account, to the cent in all
+// but a few months, against a year of SoFi statements.
+export function checkInterest(groups, rates, { poolFrom, roundGroupsFrom } = {}) {
+    const isInterest = (tx) => tx.amount > 0 && /interest/i.test(tx.imported_payee || tx.payee_name || tx.notes || "");
+    const rateOf = (apy) => 12 * ((1 + apy / 100) ** (1 / 12) - 1);
+    const daily = (apy, boost = 0) => (rateOf(apy) + rateOf(boost)) / 365;
+    const prevMonth = (month) => offsetDate(`${month}-01`, -1).slice(0, 7);
+    const sortedRates = [...rates].sort((a, b) => a.from.localeCompare(b.from));
+    const credits = new Map(), dates = [];
+    const pools = groups.filter((g) => g.length).map((g) => g.map((transactions) => {
+        const net = new Map(), creditedOn = new Map();
+        for (const tx of transactions) {
+            net.set(tx.date, (net.get(tx.date) ?? 0) + tx.amount);
+            dates.push(tx.date);
+            if (!isInterest(tx)) continue;
+            creditedOn.set(tx.date, (creditedOn.get(tx.date) ?? 0) + tx.amount);
+            const month = tx.date.slice(8) >= "20" ? tx.date.slice(0, 7) : prevMonth(tx.date.slice(0, 7));
+            credits.set(month, (credits.get(month) ?? 0) + tx.amount);
+        }
+        return { net, creditedOn, balance: 0, earning: 0, accrued: new Map() };
+    }));
+    if (!credits.size) return [];
+    const last = [...credits.keys()].sort().at(-1);
+    const accounts = pools.flat();
+
+    const first = dates.sort()[0];
+    const unknown = new Set(), days = new Map();
+    for (let date = first; date.slice(0, 7) <= last; date = offsetDate(date, 1)) {
+        const month = date.slice(0, 7);
+        const rate = sortedRates.findLast((r) => r.from <= date);
+        if (!days.has(month)) days.set(month, []);
+        // Today's interest credit starts earning tomorrow (from roundGroupsFrom).
+        const nextDay = !roundGroupsFrom || date >= roundGroupsFrom;
+        for (const a of accounts) {
+            a.balance += a.net.get(date) ?? 0;
+            a.earning = a.balance - (nextDay ? a.creditedOn.get(date) ?? 0 : 0);
+        }
+        const balance = accounts.reduce((t, a) => t + a.earning, 0);
+        if (!rate) {
+            unknown.add(month);
+            days.get(month).push({ date, balance, base: null, above: 0 });
+            continue;
+        }
+        let base = 0, above = 0;
+        if (poolFrom && date >= poolFrom) {
+            const b = accounts.reduce((t, a) => t + Math.max(a.earning, 0), 0);
+            const lo = daily(rate.cap == null ? rate.apy : rate.apyAbove, rate.boost);
+            base = (rate.cap == null ? b : Math.min(b, rate.cap)) * daily(rate.apy, rate.boost);
+            above = rate.cap == null ? 0 : Math.max(b - rate.cap, 0) * lo;
+            for (const a of accounts) a.accrued.set(month, (a.accrued.get(month) ?? 0) + Math.max(a.earning, 0) * lo);
+            const extra = base + above - b * lo;
+            accounts[0].accrued.set(month, accounts[0].accrued.get(month) + extra);
+            days.get(month).push({ date, balance, base, above });
+            continue;
+        }
+        for (const pool of pools) {
+            const b = pool.reduce((t, a) => t + Math.max(a.earning, 0), 0);
+            if (b <= 0) continue;
+            const poolBase = (rate.cap == null ? b : Math.min(b, rate.cap)) * daily(rate.apy, rate.boost);
+            const poolAbove = rate.cap == null ? 0 : Math.max(b - rate.cap, 0) * daily(rate.apyAbove, rate.boost);
+            base += poolBase;
+            above += poolAbove;
+            for (const a of pool) {
+                a.accrued.set(month, (a.accrued.get(month) ?? 0) + (poolBase + poolAbove) * Math.max(a.earning, 0) / b);
+            }
+        }
+        days.get(month).push({ date, balance, base, above });
+    }
+    return [...days.keys()].map((month) => {
+        const known = !unknown.has(month) && first <= `${month}-01`;
+        const sum = (list) => list.reduce((t, a) => t + (a.accrued.get(month) ?? 0), 0);
+        const expected = !roundGroupsFrom || `${month}-01` >= roundGroupsFrom
+            ? pools.reduce((t, pool) => t + Math.round(sum(pool)), 0)
+            : Math.round(sum(accounts));
+        return { month, actual: credits.get(month) ?? 0, expected: known ? expected : null, days: days.get(month) };
+    }).filter((r) => r.actual || r.expected);
 }

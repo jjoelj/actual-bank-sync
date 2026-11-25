@@ -60,6 +60,7 @@ header {
 #reconcile-btn,
 #logs-btn,
 #rewards-btn,
+#apy-btn,
 #settings-btn {
   position: relative;
   background: transparent;
@@ -77,11 +78,13 @@ header {
 #reconcile-btn:hover,
 #logs-btn:hover,
 #rewards-btn:hover,
+#apy-btn:hover,
 #settings-btn:hover  { color: var(--text); background: var(--border); }
 #settings-btn.active,
 #categories-btn.active,
 #reconcile-btn.active,
 #rewards-btn.active,
+#apy-btn.active,
 #logs-btn.active     { color: var(--accent); }
 
 #categories-badge {
@@ -1229,3 +1232,154 @@ option:disabled { color: var(--text-dim); }
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
+
+/* ── APY check ─────────────────────────────────────────────────────────────── */
+
+/* While the APY page is open the popup is exactly Chrome's 600px cap and the page
+   takes whatever the header and status bar leave, so only its lists scroll. */
+body.apy-open { height: 600px; display: flex; flex-direction: column; overflow: hidden; }
+#apy-view { padding: 12px 14px; flex: 1; min-height: 0; flex-direction: column; }
+#apy-run-btn, #apy-rates-btn { padding: 3px 10px; font-size: 12px; }
+#apy-rates-btn.active { color: var(--accent); }
+#apy-main, #apy-edit { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#apy-main[hidden], #apy-edit[hidden], #apy-cancel[hidden] { display: none; }
+#apy-add input {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-mid);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+#apy-account {
+  width: 100%;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-mid);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+#apy-folded { font-size: 10px; color: var(--text-dim); margin: 4px 2px 10px; }
+#apy-add {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+#apy-save { grid-column: -2; }
+#apy-add input { min-width: 0; }
+#apy-rates {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 10px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-light) transparent;
+}
+#apy-rates > * { flex-shrink: 0; }
+.apy-rate {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.apy-rate:hover { background: var(--surface); }
+.apy-rate-date { color: var(--text-dim); }
+.apy-rate-setting { color: var(--text-muted); min-width: 0; }
+.apy-rate-eff { color: var(--success); font-weight: 600; text-align: right; }
+.apy-policy {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  font-size: 10px;
+  font-style: italic;
+  color: var(--accent);
+  padding: 3px 6px;
+  border-left: 2px solid var(--accent);
+}
+.apy-rate-del {
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 11px;
+  padding: 0 2px;
+  opacity: 0;
+}
+.apy-rate:hover .apy-rate-del { opacity: 1; }
+.apy-rate-del:hover { color: var(--error); }
+
+/* Earnings up top, then a tile per month that the eye can run down. */
+#apy-fee-toggle { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); margin-bottom: 8px; cursor: pointer; }
+#apy-fee-toggle[hidden] { display: none; }
+#apy-fee-toggle input { width: auto; margin: 0; }
+.apy-tile-amt.neg { color: var(--text-muted); }
+#apy-hero:empty { display: none; }
+#apy-hero {
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, rgba(39, 171, 131, 0.22), rgba(39, 171, 131, 0.06));
+  border: 1px solid rgba(39, 171, 131, 0.35);
+}
+.apy-hero-label { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--success); }
+.apy-hero-amt { font-size: 28px; font-weight: 700; color: var(--success); font-variant-numeric: tabular-nums; line-height: 1.2; }
+.apy-hero-sub { font-size: 11px; color: var(--text-muted); }
+.apy-hero-warn { color: var(--error); font-weight: 600; }
+.apy-hero-plus { margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(39, 171, 131, 0.3); font-size: 12px; color: var(--text); }
+.apy-hero-plus b { color: var(--success); }
+.apy-hero-plus.down b { color: var(--error); }
+.apy-hero-plus span { display: block; font-size: 10px; color: var(--text-dim); }
+#apy-output {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-light) transparent;
+}
+#apy-output > * { flex-shrink: 0; }
+.apy-month { border-radius: 6px; background: var(--surface); border: 1px solid transparent; }
+.apy-month.off { border-color: var(--error); background: rgba(248, 106, 106, 0.12); }
+.apy-tile {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas: "month amt" "bar apy";
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 4px;
+  padding: 8px 10px;
+  cursor: pointer;
+  list-style: none;
+  font-variant-numeric: tabular-nums;
+}
+.apy-tile::-webkit-details-marker { display: none; }
+.apy-tile-month { grid-area: month; font-size: 12px; color: var(--text-muted); }
+.apy-tile-amt { grid-area: amt; font-size: 15px; font-weight: 700; color: var(--success); text-align: right; }
+.apy-tile-apy { grid-area: apy; font-size: 10px; color: var(--text-dim); text-align: right; }
+.apy-bar { grid-area: bar; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.apy-bar i { display: block; height: 100%; border-radius: 2px; background: var(--success); }
+.apy-month[open] { padding-bottom: 6px; }
+.apy-day {
+  display: grid;
+  grid-template-columns: 40px 1fr 1fr 1fr;
+  gap: 8px;
+  font-size: 10px;
+  padding: 2px 6px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.apy-day.over { color: #f0b429; }

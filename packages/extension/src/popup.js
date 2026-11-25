@@ -1,5 +1,5 @@
 import { ACCOUNT_TYPES, BANK_LABELS, getBankForKey } from "./accounts.js";
-import { pacificDate, offsetDate, quarterRange, retainedQuarters, spendRetentionStart, getSyncPlan, appTargets, migrateAccountMappings, pruneDeadMappings } from "./utils.js";
+import { pacificDate, offsetDate, quarterRange, retainedQuarters, spendRetentionStart, getSyncPlan, appTargets, migrateAccountMappings, pruneDeadMappings, checkInterest } from "./utils.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -49,6 +49,7 @@ const KNOWN_LOCAL_KEYS = new Set([
   "venmoExpenseCategories", "venmoGroupExpenses", "venmoGroupSplits",
   "venmoGroupActualId", "venmoGroupSureId", "venmoSureSplitState",
   "savedLogins", "hostProgress", "pinVault",
+  "apyRates", "apyKeepPlusFee", "apyCache",
 ]);
 
 const PER_ACCOUNT_KEYS = [
@@ -171,6 +172,9 @@ function showView(view) {
   $("reconcile-view").style.display = view === "reconcile" ? "block" : "none";
   $("rewards-view").style.display = view === "rewards" ? "block" : "none";
   $("rewards-btn").classList.toggle("active", view === "rewards");
+  $("apy-view").style.display = view === "apy" ? "flex" : "none";
+  document.body.classList.toggle("apy-open", view === "apy");
+  $("apy-btn").classList.toggle("active", view === "apy");
   $("settings-btn").classList.toggle("active", view === "settings");
   $("logs-btn").classList.toggle("active", view === "logs");
   $("categories-btn").classList.toggle("active", view === "categories");
@@ -1135,6 +1139,7 @@ $("sure-connect-btn").addEventListener("click", async () => {
 
     sureConfigured = true;
     showStatus("Connected to Sure. Loading accounts...", "ok");
+    showView("accounts");
     await loadSureAccounts();
     loadCategories();
   } catch (err) {
@@ -1175,6 +1180,7 @@ $("save-settings-btn").addEventListener("click", async () => {
   });
   actualConfigured = Boolean($("actual-url").value.trim() && $("actual-password").value && $("actual-sync-id").value.trim());
   showStatus("Settings saved. Loading accounts...", "");
+  showView("accounts");
   await loadActualAccounts();
   loadCategories();
 });
@@ -1264,7 +1270,7 @@ async function loadSureAccounts() {
 
     sureAccounts = res.accounts;
     await chrome.storage.local.set({ cachedSureAccounts: sureAccounts });
-    showStatus(...loadedStatus("sure", await refreshAppSelects("sure")));
+    showStatus(...await loadedStatus("sure", await refreshAppSelects("sure")));
   } catch (err) {
     showStatus(`Error loading Sure accounts: ${err.message}`, "error");
   }
@@ -1277,7 +1283,7 @@ async function loadActualAccounts() {
 
     actualAccounts = res.accounts;
     await chrome.storage.local.set({ cachedActualAccounts: actualAccounts });
-    showStatus(...loadedStatus("actual", await refreshAppSelects("actual")));
+    showStatus(...await loadedStatus("actual", await refreshAppSelects("actual")));
   } catch (err) {
     showStatus(`Error loading Actual accounts: ${err.message}`, "error");
   }
@@ -1296,7 +1302,6 @@ async function dropDeadMappings(app) {
 }
 
 async function refreshAppSelects(app) {
-  showView("accounts");
   const dropped = await dropDeadMappings(app);
   const justUnmapped = new Set(dropped);
   const { accountMappings = {} } = await chrome.storage.local.get("accountMappings");
@@ -1314,11 +1319,15 @@ async function refreshAppSelects(app) {
   return dropped;
 }
 
-function loadedStatus(app, dropped) {
+async function loadedStatus(app, dropped) {
   // No accounts at all: mappings are left alone (nothing to remap to), so say so
   // rather than "Ready to sync." over a dropdown with nothing in it.
   if (!accountsFor(app).length) return [`${APP_LABELS[app]} returned no accounts — check that it's pointed at the right budget.`, "error"];
-  if (!dropped.length) return syncRunning ? ["Sync in progress…", ""] : ["Ready to sync.", "ok"];
+  if (!dropped.length) {
+    if (syncRunning) return ["Sync in progress…", ""];
+    const { lastSyncTime } = await chrome.storage.local.get("lastSyncTime");
+    return lastSyncTime ? [`Last synced ${formatDateTime(lastSyncTime)}`, ""] : ["Ready to sync.", "ok"];
+  }
   const names = dropped.map(k => document.querySelector(`.account-row[data-row-key="${k}"]`)?.dataset.sourceLabel || k);
   return [`${APP_LABELS[app]} accounts changed — cleared ${dropped.length} mapping${dropped.length === 1 ? "" : "s"} (${names.join(", ")}). Remap below.`, "error"];
 }
@@ -2130,6 +2139,304 @@ function escapeHtml(value) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+}
+
+// ── APY check ─────────────────────────────────────────────────────────────────
+// apyRates[actualAccountId] = [{ from, apy, cap?, apyAbove? }]: each account has
+// its own schedule. SoFi vaults share their savings account's rate and tier, so
+// they're folded into it rather than listed.
+
+// { folded: Map<savingsActualId, vaultActualIds[]>, vaults: Set<vaultActualId> }
+async function apyVaultFolding() {
+  const { accountMappings = {}, cachedSofiAccounts = [] } =
+    await chrome.storage.local.get(["accountMappings", "cachedSofiAccounts"]);
+  const actualFor = (key) => appTargets(accountMappings[key]).actual;
+  // ponytail: vaults go to the first SoFi savings account; SoFi doesn't tell us a
+  // vault's parent, so someone with joint + individual savings would need that.
+  const savings = cachedSofiAccounts.filter(a => a.type === "Savings").map(a => actualFor(`sofi-${a.id}`)).find(Boolean);
+  const vaults = new Set(cachedSofiAccounts.filter(a => a.type === "Vault").map(a => actualFor(`sofi-${a.id}`)).filter(Boolean));
+  if (savings) vaults.delete(savings);
+  // SoFi Plus is billed to the SoFi card (or checking); its fee buys the savings rate.
+  const feeAccounts = [actualFor("sofi-credit"), ...cachedSofiAccounts.filter(a => a.type === "Checking").map(a => actualFor(`sofi-${a.id}`))].filter(Boolean);
+  return { folded: new Map(savings && vaults.size ? [[savings, [...vaults]]] : []), vaults, savings, feeAccounts };
+}
+
+let apyFolding = { folded: new Map(), vaults: new Set(), savings: null, feeAccounts: [] };
+
+// SoFi's unannounced calculation changes, read off its statements; checkInterest
+// gets the same dates. Shown in the SoFi savings rate timeline.
+const SOFI_ROUND_GROUPS_FROM = "2025-11-01";
+const SOFI_POOL_FROM = "2026-08-03";
+const SOFI_POLICY = [
+  { from: SOFI_ROUND_GROUPS_FROM, text: "SoFi: month-end interest earns from the next day; Savings and Vaults round separately" },
+  { from: SOFI_POOL_FROM, text: "SoFi: one $20K top tier across Savings + Vaults; the extra goes to Savings" },
+];
+
+$("apy-btn").addEventListener("click", async () => {
+  const open = $("apy-view").style.display !== "none";
+  showView(open ? "accounts" : "apy");
+  if (open) return;
+  apyFolding = await apyVaultFolding();
+  const { apyRates = {} } = await chrome.storage.local.get("apyRates");
+  // Rates used to be keyed by a comma-joined set of ticked accounts; keep them on
+  // the set's non-vault account.
+  for (const key of Object.keys(apyRates).filter(k => k.includes(","))) {
+    const id = key.split(",").find(i => !apyFolding.vaults.has(i));
+    if (id && !apyRates[id]) apyRates[id] = apyRates[key];
+    delete apyRates[key];
+  }
+  await chrome.storage.local.set({ apyRates });
+  showApyPane(false);
+  const sel = $("apy-account");
+  const prev = sel.value;
+  sel.innerHTML = "";
+  for (const a of actualAccounts.filter(a => !apyFolding.vaults.has(a.id))) sel.appendChild(new Option(a.name, a.id));
+  sel.value = prev || Object.keys(apyRates).find(id => sel.querySelector(`option[value="${CSS.escape(id)}"]`)) || sel.options[0]?.value || "";
+  await runApy();
+});
+$("apy-account").addEventListener("change", () => { resetApyForm(); runApy(); });
+// The rate being edited (its from-date), or null when the form adds a new one.
+let apyEditing = null;
+
+// Two screens: earnings (main) and the APY history with its add/edit form.
+function showApyPane(editing) {
+  $("apy-main").hidden = editing;
+  $("apy-edit").hidden = !editing;
+  $("apy-rates-btn").textContent = editing ? "Done" : "Rates";
+  $("apy-rates-btn").classList.toggle("active", editing);
+  resetApyForm();
+}
+
+function openApyForm(rate) {
+  apyEditing = rate.from;
+  $("apy-add").reset();
+  $("apy-from").value = rate.from;
+  $("apy-rate").value = rate.apy;
+  if (rate.cap != null) { $("apy-cap").value = rate.cap / 100; $("apy-above").value = rate.apyAbove; }
+  if (rate.boost) $("apy-boost").value = rate.boost;
+  $("apy-save").textContent = "Save";
+  $("apy-cancel").hidden = false;
+  $("apy-from").focus();
+}
+
+function resetApyForm() {
+  apyEditing = null;
+  $("apy-add").reset();
+  $("apy-save").textContent = "Add";
+  $("apy-cancel").hidden = true;
+}
+
+$("apy-rates-btn").addEventListener("click", () => showApyPane($("apy-edit").hidden));
+$("apy-cancel").addEventListener("click", resetApyForm);
+$("apy-run-btn").addEventListener("click", () => runApy({ force: true }));
+$("apy-fee").addEventListener("change", async () => {
+  await chrome.storage.local.set({ apyKeepPlusFee: !$("apy-fee").checked });
+  await runApy();
+});
+$("apy-add").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const key = $("apy-account").value;
+  if (!key) return;
+  const { apyRates = {} } = await chrome.storage.local.get("apyRates");
+  const from = $("apy-from").value;
+  const rate = { from, apy: Number($("apy-rate").value) };
+  if ($("apy-cap").value && $("apy-above").value) {
+    rate.cap = Math.round(Number($("apy-cap").value) * 100);
+    rate.apyAbove = Number($("apy-above").value);
+  }
+  if (Number($("apy-boost").value)) rate.boost = Number($("apy-boost").value);
+  apyRates[key] = [...(apyRates[key] || []).filter(r => r.from !== from && r.from !== apyEditing), rate]
+    .sort((a, b) => a.from.localeCompare(b.from));
+  await chrome.storage.local.set({ apyRates });
+  resetApyForm();
+  await runApy();
+});
+
+// Transactions for the APY page, cached per Actual account in apyCache so the slow
+// host round-trip happens at most once a month: interest posts on a month's last
+// day, so nothing new can land until the month turns. Then only the last cached
+// month onward is re-fetched. force (↻) reloads everything.
+// ponytail: edits to older transactions in Actual only show up after ↻.
+async function apyTransactions(ids, feeIds, force) {
+  const { apyCache = {} } = await chrome.storage.local.get("apyCache");
+  const month = pacificDate(new Date()).slice(0, 7);
+  const isFee = (text) => /sofi\s*plus/i.test(text);
+  // Keep only what the check reads: date, amount, and the payee on interest/fee rows.
+  const slim = (tx) => {
+    const text = tx.imported_payee || tx.payee_name || tx.notes || "";
+    return /interest/i.test(text) || isFee(text)
+      ? { date: tx.date, amount: tx.amount, imported_payee: text }
+      : { date: tx.date, amount: tx.amount };
+  };
+  let changed = false;
+  const load = async (cacheKey, accountId, onlyFees) => {
+    const cached = apyCache[cacheKey];
+    if (!force && cached?.month === month) return cached.txns;
+    const startDate = !force && cached ? `${cached.month}-01` : "1970-01-01";
+    const res = await sendMessage({ type: "GET_ACTUAL_TRANSACTIONS", accountId, startDate });
+    if (res.error) {
+      if (onlyFees) return cached?.txns ?? []; // no fee data just means no fee shown
+      throw new Error(res.error);
+    }
+    const fresh = res.transactions.map(slim).filter(t => !onlyFees || isFee(t.imported_payee ?? ""));
+    const txns = [...(startDate > "1970-01-01" ? cached.txns.filter(t => t.date < startDate) : []), ...fresh];
+    apyCache[cacheKey] = { month, txns };
+    changed = true;
+    return txns;
+  };
+  const [accounts, fees] = await Promise.all([
+    Promise.all(ids.map(id => load(id, id, false))),
+    Promise.all(feeIds.map(id => load(`fee:${id}`, id, true))),
+  ]);
+  if (changed) await chrome.storage.local.set({ apyCache });
+  return { accounts, fees: fees.flat() };
+}
+
+async function runApy({ force = false } = {}) {
+  const key = $("apy-account").value;
+  const ids = [key, ...(apyFolding.folded.get(key) || [])];
+  const out = $("apy-output");
+  out.innerHTML = "";
+  $("apy-rates").innerHTML = "";
+  const vaultNames = ids.slice(1).map(id => actualAccounts.find(a => a.id === id)?.name).filter(Boolean);
+  $("apy-folded").textContent = vaultNames.length ? `Includes ${vaultNames.join(", ")}` : "";
+  if (!key) return out.appendChild(recEmpty(actualConfigured ? "No Actual accounts loaded." : "Connect Actual in settings first."));
+
+  const { apyRates = {} } = await chrome.storage.local.get("apyRates");
+  const rates = apyRates[key] || [];
+  $("apy-hero").innerHTML = "";
+  // Effective APY: the boost's interest rate adds to the base one (see checkInterest).
+  const rateOf = (apy) => 12 * ((1 + apy / 100) ** (1 / 12) - 1);
+  const effective = (apy, boost) => boost ? ((1 + (rateOf(apy) + rateOf(boost)) / 12) ** 12 - 1) * 100 : apy;
+  const compact = (cents) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact" }).format(cents / 100);
+  // Rates and (for SoFi savings) SoFi's policy changes, as one dated timeline.
+  const timeline = [...rates, ...(key === apyFolding.savings ? SOFI_POLICY : [])]
+    .sort((a, b) => a.from.localeCompare(b.from));
+  for (const r of timeline) {
+    if (r.text) {
+      const note = document.createElement("div");
+      note.className = "apy-policy";
+      note.innerHTML = `<span class="apy-rate-date">${escapeHtml(r.from)}</span><span>${escapeHtml(r.text)}</span>`;
+      $("apy-rates").appendChild(note);
+      continue;
+    }
+    const row = document.createElement("div");
+    row.className = "apy-rate";
+    row.title = "Edit";
+    const setting = (r.cap == null ? `${r.apy.toFixed(2)}%` : `${r.apy.toFixed(2)}% to ${compact(r.cap)}, ${r.apyAbove.toFixed(2)}% above`)
+      + (r.boost ? ` + ${r.boost.toFixed(2)}% boost` : "");
+    const eff = r.cap == null ? `${effective(r.apy, r.boost).toFixed(2)}%`
+      : `${effective(r.apy, r.boost).toFixed(2)}% / ${effective(r.apyAbove, r.boost).toFixed(2)}%`;
+    row.innerHTML = `<span class="apy-rate-date">${escapeHtml(r.from)}</span>`
+      + `<span class="apy-rate-setting">${escapeHtml(setting)}</span>`
+      + `<span class="apy-rate-eff" title="Effective APY">${escapeHtml(eff)}</span>`;
+    row.addEventListener("click", () => openApyForm(r));
+    const del = document.createElement("button");
+    del.className = "apy-rate-del";
+    del.textContent = "✕";
+    del.title = "Remove";
+    del.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      apyRates[key] = rates.filter(x => x !== r);
+      await chrome.storage.local.set({ apyRates });
+      await runApy();
+    });
+    row.appendChild(del);
+    $("apy-rates").appendChild(row);
+  }
+  if (!rates.length) {
+    $("apy-rates").appendChild(recEmpty("Add the APY you earn and the date it started. Add a new row each time it changes."));
+    return out.appendChild(recEmpty("No APY history yet — add it under Rates."));
+  }
+
+  out.appendChild(recEmpty("Loading transactions…"));
+  const feeIds = key === apyFolding.savings ? apyFolding.feeAccounts : [];
+  let data;
+  try {
+    data = await apyTransactions(ids, feeIds, force);
+  } catch (err) {
+    out.innerHTML = "";
+    return out.appendChild(recEmpty(`Error: ${err.message}`));
+  }
+  if ($("apy-account").value !== key) return; // switched accounts mid-load
+  out.innerHTML = "";
+
+  // SoFi Plus fees by month (refunds net out); a card that won't load just means none found.
+  const plusFees = new Map();
+  for (const tx of data.fees) {
+    plusFees.set(tx.date.slice(0, 7), (plusFees.get(tx.date.slice(0, 7)) ?? 0) - tx.amount);
+  }
+  const { apyKeepPlusFee = false } = await chrome.storage.local.get("apyKeepPlusFee");
+  $("apy-fee-toggle").hidden = !plusFees.size;
+  $("apy-fee").checked = !apyKeepPlusFee;
+  const feeOf = (month) => plusFees.size && !apyKeepPlusFee ? plusFees.get(month) ?? 0 : 0;
+
+  // SoFi's method changes, read off its statements (see checkInterest): group
+  // rounding from Nov 2025; main and vaults tiered apart until 2026-08-03.
+  const [main, ...vaults] = data.accounts;
+  const sofiRules = { poolFrom: SOFI_POOL_FROM, roundGroupsFrom: SOFI_ROUND_GROUPS_FROM };
+  const results = checkInterest([[main], vaults], rates, sofiRules).reverse();
+  // What Plus earned: interest paid minus the same months at the non-Plus rate,
+  // which on SoFi's sheets is the tier-above rate. Months without tiers net to 0.
+  // ponytail: assumes the above-cap rate is the non-Plus one, true since SoFi's Mar 2026 sheet.
+  let plusGain = null;
+  if (plusFees.size) {
+    const flat = rates.map(r => r.cap == null ? r : { from: r.from, apy: r.apyAbove, boost: r.boost });
+    const without = new Map(checkInterest([[main], vaults], flat, sofiRules).map(r => [r.month, r.expected]));
+    const extra = results.reduce((t, r) => t + (without.get(r.month) == null ? 0 : r.actual - without.get(r.month)), 0);
+    const paidFees = [...plusFees].filter(([m]) => results.some(r => r.month === m)).reduce((t, [, f]) => t + f, 0);
+    plusGain = { extra, fees: paidFees };
+  }
+  if (!results.length) return out.appendChild(recEmpty("No interest payments (payee containing \"interest\") yet."));
+  // APY earned, as a statement computes it: 100[(1 + interest/average balance)^(365/days) - 1].
+  const apyOf = (cents, days) => {
+    const avg = days.reduce((t, d) => t + Math.max(d.balance, 0), 0) / days.length;
+    return avg > 0 ? ((1 + cents / avg) ** (365 / days.length) - 1) * 100 : null;
+  };
+  const monthName = (m) => new Date(`${m}-01T00:00:00Z`).toLocaleString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
+
+  const paid = results.reduce((t, r) => t + r.actual, 0);
+  const fees = results.reduce((t, r) => t + feeOf(r.month), 0);
+  const totalApy = apyOf(paid - fees, results.flatMap(r => r.days));
+  // The model reproduces SoFi's credits to the cent, so any difference is a mismatch.
+  const mismatches = results.filter(r => r.expected != null && r.actual !== r.expected).length;
+  $("apy-hero").innerHTML = `<div class="apy-hero-label">Interest earned${fees ? " after SoFi Plus" : ""}</div>`
+    + `<div class="apy-hero-amt">${escapeHtml(formatCurrency(paid - fees))}</div>`
+    + (fees ? `<div class="apy-hero-sub">${escapeHtml(formatCurrency(paid))} interest − ${escapeHtml(formatCurrency(fees))} SoFi Plus</div>` : "")
+    + `<div class="apy-hero-sub">${totalApy == null ? "" : `${totalApy.toFixed(2)}% effective APY · `}since ${escapeHtml(monthName(results.at(-1).month))}`
+    + (mismatches ? ` · <span class="apy-hero-warn">${mismatches} month${mismatches === 1 ? "" : "s"} off</span>` : "") + `</div>`
+    + (plusGain ? `<div class="apy-hero-plus ${plusGain.extra >= plusGain.fees ? "up" : "down"}">SoFi Plus ${plusGain.extra >= plusGain.fees ? "earned you" : "cost you"} `
+      + `<b>${escapeHtml(formatCurrency(Math.abs(plusGain.extra - plusGain.fees)))}</b>`
+      + `<span>${escapeHtml(formatCurrency(plusGain.extra))} extra interest − ${escapeHtml(formatCurrency(plusGain.fees))} fees</span></div>` : "");
+
+  const best = Math.max(...results.map(r => r.actual - feeOf(r.month)), 1);
+  for (const r of results) {
+    const off = r.expected != null && r.actual !== r.expected;
+    const row = document.createElement("details");
+    row.className = "apy-month" + (off ? " off" : "");
+    const head = document.createElement("summary");
+    head.className = "apy-tile";
+    if (off) head.title = `Expected ${formatCurrency(r.expected)}`;
+    const fee = feeOf(r.month), net = r.actual - fee;
+    const monthApy = apyOf(net, r.days);
+    head.innerHTML = `<span class="apy-tile-month">${escapeHtml(monthName(r.month))}</span>`
+      + `<span class="apy-tile-amt${net < 0 ? " neg" : ""}">${net < 0 ? "−" : "+"}${escapeHtml(formatCurrency(Math.abs(net)))}</span>`
+      + `<span class="apy-tile-apy">${monthApy == null ? "" : `${monthApy.toFixed(2)}% APY`}${fee ? ` · ${escapeHtml(formatCurrency(fee))} Plus` : ""}</span>`
+      + `<span class="apy-bar"><i style="width:${Math.max(0, 100 * net / best).toFixed(1)}%"></i></span>`;
+    row.appendChild(head);
+    // Per day: balance, interest up to the cap, interest over it (shown only on days over).
+    const cents = (c) => `$${(c / 100).toFixed(4)}`;
+    for (const d of r.days) {
+      const line = document.createElement("div");
+      line.className = "apy-day" + (d.above > 0 ? " over" : "");
+      line.innerHTML = `<span>${escapeHtml(d.date.slice(5))}</span>`
+        + `<span>${escapeHtml(formatCurrency(d.balance))}</span>`
+        + `<span>${d.base == null ? "no rate" : escapeHtml(cents(d.base))}</span>`
+        + `<span>${d.above > 0 ? "+" + escapeHtml(cents(d.above)) + " over" : ""}</span>`;
+      row.appendChild(line);
+    }
+    out.appendChild(row);
+  }
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

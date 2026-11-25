@@ -202,7 +202,7 @@ function pollForWFData(tabId, wfAccountId, onTick) {
                         if (password && !loginAttempted) {
                             loginAttempted = true;   // one auto-login per sync; a bad password falls to the user
                             say("Signing in with saved login…", 0.1);
-                            loginAt = await autoLogin(tabId, "wellsfargo") ? Date.now() : 0;
+                            loginAt = await autoLogin(tabId, "wellsfargo", { submit: "space" }) ? Date.now() : 0;   // Enter doesn't submit this form
                         }
                         if (codeScreen && !codeAttempted) {
                             codeAttempted = true;

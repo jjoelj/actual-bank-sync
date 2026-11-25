@@ -1,7 +1,7 @@
 onMessage("GET_BILT_DATA", () => {
-    const auth = JSON.parse(localStorage.getItem("persist:auth"));
-    const accessToken = JSON.parse(auth.accessToken);
-    if (!accessToken) throw new Error("No access token found");
+    // Captured off the page's own requests by bilt-token.js (MAIN world).
+    const accessToken = document.documentElement.dataset.biltToken;
+    if (!accessToken) throw new Error("No access token yet");
     const cardLink = document.querySelector('a[href*="cardId="]');
     if (!cardLink) throw new Error("Card ID link not found");
     const cardId = new URL(cardLink.href, location.origin).searchParams.get("cardId");
@@ -11,10 +11,10 @@ onMessage("GET_BILT_DATA", () => {
 
 onMessage("FETCH_BILT_BALANCE", async ({ cardId, accessToken }) => {
     const attemptFetch = async (attemptsLeft) => {
-        const res = await fetch(`https://api.biltrewards.com/bilt-card/cards/${cardId}/account/summary`, {
+        const res = await fetch(`/backend/bilt-card/cards/${cardId}/account/summary`, {
             headers: {
                 accept: "application/json, text/plain, */*",
-                authorization: `Bearer ${accessToken}`,
+                authorization: `Bearer ${document.documentElement.dataset.biltToken || accessToken}`,
             },
             credentials: "include",
         });
@@ -36,27 +36,30 @@ onMessage("FETCH_BILT_TRANSACTIONS", async ({ cardId, startDate, endDate, access
     const maxPages = 100;
     const all = [];
 
-    const attemptFetch = async (url, attemptsLeft) => {
-        const res = await fetch(url, {
+    const attemptFetch = async (body, attemptsLeft) => {
+        const res = await fetch(`/backend/activities/bilt-card/${cardId}`, {
+            method: "POST",
             headers: {
                 accept: "application/json, text/plain, */*",
-                authorization: `Bearer ${accessToken}`,
+                "content-type": "application/json",
+                // Re-read each time: the page refreshes its 15-minute token.
+                authorization: `Bearer ${document.documentElement.dataset.biltToken || accessToken}`,
             },
             credentials: "include",
+            body: JSON.stringify(body),
         });
         if (!res.ok) {
             if (attemptsLeft <= 1) throw new Error(`Bilt transactions failed: ${res.status}`);
             await new Promise(r => setTimeout(r, 2000));
-            return attemptFetch(url, attemptsLeft - 1);
+            return attemptFetch(body, attemptsLeft - 1);
         }
         return res.json();
     };
 
     for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
-        const url = `https://api.biltrewards.com/bilt-card/cards/${cardId}/transactions/v2`
-            + `?startDate=${startDate}T00:00:00Z&endDate=${endDate}T23:59:59Z`
-            + `&pageIndex=${pageIndex}&pageSize=${pageSize}`;
-        const json = await attemptFetch(url, 3);
+        const json = await attemptFetch({
+            startDate: `${startDate}T00:00:00Z`, endDate: `${endDate}T23:59:59Z`, pageIndex, pageSize,
+        }, 3);
         const settled = json.transactions?.settled || [];
         const pending = json.transactions?.pending || [];
         all.push(...settled);

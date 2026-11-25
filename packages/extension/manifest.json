@@ -72,6 +72,12 @@
     },
     {
       "matches": ["https://www.bilt.com/*"],
+      "js": ["src/content/bilt-token.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://www.bilt.com/*"],
       "js": ["src/content/content-utils.js", "src/content/bilt.js"],
       "run_at": "document_idle"
     },
