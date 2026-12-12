@@ -247,7 +247,8 @@ async function runSync(options = {}) {
       ...getSyncOptionsForKeys(options, sofiKeys, (key, percent, message) => sendProgress(key, percent, message)),
       syncKeys: sofiKeys, appBalances,
     });
-    sofiKeys.forEach(k => sendProgress(k, null));
+    // Banking accounts sync as a group, so rows you didn't click got progress too.
+    Object.keys(allSofiMappings).forEach(k => sendProgress(k, null));
   }
 
   const caponeKeys = keys.filter(k => k.startsWith("capitalone-"));

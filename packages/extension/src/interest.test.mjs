@@ -1,6 +1,6 @@
 // Run: node src/interest.test.mjs
 import assert from "node:assert";
-import { checkInterest } from "./utils.js";
+import { checkInterest, mergeInterest } from "./utils.js";
 
 const daily = (apy) => 12 * ((1 + apy / 100) ** (1 / 12) - 1) / 365;
 // SoFi's rate sheet pairs 4.70% APY with a 4.60169% interest rate.
@@ -63,4 +63,13 @@ assert.equal(boosted.expected, Math.round(31 * 200000 * (daily(3.3) + daily(0.7)
 assert.equal(checkInterest([[txns]], [{ from: "2026-02-10", apy: 4 }])[0].expected, null, "month before first rate");
 assert.equal(checkInterest([[txns.slice(1)]], tiered)[0].expected, null, "history starts mid-month");
 assert.deepEqual(checkInterest([[txns.slice(0, 1)]], tiered), []);
+
+// Accounts on their own schedules add up by month and day; one unknown month stays unknown.
+const sofie = [{ date: "2026-02-01", amount: 100000, imported_payee: "Buy" }, { date: "2026-02-28", amount: 300, imported_payee: "SoFi Earn interest payment" }];
+const sofieFeb = checkInterest([[sofie]], [{ from: "2026-01-01", apy: 4.4 }])[0];
+const [both] = mergeInterest([[feb], [sofieFeb]]);
+assert.deepEqual([both.actual, both.expected], [feb.actual + sofieFeb.actual, feb.expected + sofieFeb.expected]);
+assert.equal(both.days[0].balance, 2600000);
+assert.equal(both.days.length, 28);
+assert.equal(mergeInterest([[feb], [{ ...sofieFeb, expected: null }]])[0].expected, null);
 console.log("checkInterest: OK");

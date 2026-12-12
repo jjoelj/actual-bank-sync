@@ -141,11 +141,19 @@ try {
             const added = [], updated = [];
             let addedSum = 0;
             const transactions = await resolveCategories(sanitizeTransactions(rest.transactions));
-            for (const tx of transactions) {
-                const r = await actual.importTransactions(rest.accountId, [tx], {
-                    defaultCleared: true,
-                    reimportDeleted: true,
-                });
+            const opts = { defaultCleared: true, reimportDeleted: true };
+            for (let tx of transactions) {
+                // Actual merges a new row into any id-less row of the same amount within
+                // 7 days. Don't let that be a rule-created transfer half.
+                if (tx.imported_id) {
+                    const preview = await actual.importTransactions(rest.accountId, [tx], { ...opts, dryRun: true });
+                    const hit = preview?.updatedPreview?.[0]?.existing;
+                    if (hit && !hit.imported_id) {
+                        const sameDay = await actual.getTransactions(rest.accountId, hit.date, hit.date);
+                        if (sameDay.find((t) => t.id === hit.id)?.transfer_id) tx = { ...tx, forceAddTransaction: true };
+                    }
+                }
+                const r = await actual.importTransactions(rest.accountId, [tx], opts);
                 if (r?.added?.length) {
                     added.push(...r.added);
                     addedSum += tx.amount;

@@ -152,3 +152,14 @@ const fastFood = Object.values(tracked)
 assert.equal(fastFood, 3250, "$32.50 counted once, not twice");
 
 console.log("recordBankCategories: OK");
+
+{
+    const { isSureCounterpart } = await import("./utils.js");
+    const assert = (await import("node:assert")).default;
+    assert.equal(isSureCounterpart({ name: "Transfer from SoFi Real Savings Vault", transfer: { id: "x" } }), true);
+    assert.equal(isSureCounterpart({ name: "Payment to BILT Blue Card", classification: "transfer" }), true);
+    assert.equal(isSureCounterpart({ name: "Paycheck Deposit" }), false);
+    assert.equal(isSureCounterpart({ name: "From SoFi Crypto", transfer: { id: "y" } }), false);
+    assert.equal(isSureCounterpart({ name: "Transfer from Mom" }), false);
+    console.log("isSureCounterpart: OK");
+}

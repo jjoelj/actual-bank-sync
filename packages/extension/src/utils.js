@@ -194,6 +194,12 @@ async function applyCategoryMappings(transactions, mappingKey) {
     return { importable, heldBack: newlyHeld.length };
 }
 
+// A transfer half Sure created itself isn't a bank row, so it mustn't dedup a
+// real row with the same date and amount.
+// ponytail: a From row whose pairing failed would now duplicate its rule half; rare, visible.
+export const isSureCounterpart = (tx) =>
+    (Boolean(tx.transfer) || tx.classification === "transfer") && /^(Transfer|Payment) (from|to) /.test(tx.name || "");
+
 // ── Sure import path ─────────────────────────────────────────────────────────
 // Sure's CSV import has no imported_id concept: dedup against what's in Sure by
 // fingerprint, CSV-import the rest, then set categories per transaction.
@@ -216,6 +222,7 @@ async function importToSure(label, accountId, transactions, onProgress) {
     // count below still keeps genuinely-distinct same-day/same-amount rows.
     const knownCounts = new Map();
     for (const tx of existing) {
+        if (isSureCounterpart(tx)) continue;
         const fp = `${tx.date}|${tx.signed_amount_cents}`;
         knownCounts.set(fp, (knownCounts.get(fp) || 0) + 1);
     }
@@ -316,13 +323,20 @@ async function importToActual(label, settings, accountId, transactions, onProgre
     // Date + amount only, as in importToSure: banks rename merchants after the
     // fact (Barclays: "Sq *Yummy Future" -> "Yummy Future"), so a name in the
     // key re-imports the row as a duplicate.
+    // Match by imported_id first; the fingerprint only covers the rest.
+    const knownIds = new Set(existing.map(tx => tx.imported_id).filter(Boolean));
+    const byId = transactions.filter(tx => tx.imported_id && knownIds.has(tx.imported_id));
+    const claimed = new Set(byId.map(tx => tx.imported_id));
     const knownCounts = new Map();
     for (const tx of existing) {
+        if (claimed.has(tx.imported_id)) continue;
+        if (tx.transfer_id && !tx.imported_id) continue; // rule-created other half, not a bank row
         const fp = `${tx.date}|${tx.amount}`;
         knownCounts.set(fp, (knownCounts.get(fp) || 0) + 1);
     }
     const newTxs = [];
     for (const tx of transactions) {
+        if (claimed.has(tx.imported_id)) continue;
         const fp = `${tx.date}|${tx.amount}`;
         const remaining = knownCounts.get(fp) || 0;
         if (remaining > 0) {
@@ -354,6 +368,8 @@ async function importToActual(label, settings, accountId, transactions, onProgre
     const updated = result?.updated?.length ?? 0;
     const fpMatched = transactions.length - newTxs.length;
     console.log(`${label}: sent ${deduped.length} to Actual, added ${added}, updated ${updated}, skipped ${deduped.length - added - updated}, fingerprint-matched ${fpMatched}`);
+    // ponytail: lists everything sent, not just the skipped ones (Actual doesn't say which it skipped).
+    if (deduped.length - added - updated > 0) console.log(`${label}: sent rows: ${deduped.map(t => `${t.date} ${t.amount} ${t.payee_name} [${t.imported_id}]`).join(" | ")}`);
     return { added, addedSum: result?.addedSum ?? 0 };
 }
 
@@ -401,6 +417,9 @@ export async function importTransactions(label, settings, mapping, transactions,
 // without a bank tab — it only translates categories and posts to the apps.
 // Returns the number of transactions imported. onProgress(key, fraction,
 // message) reports per-account upload progress; a null message signals done.
+// chrome.storage saves NaN as null, so check null before Number().
+const hasAmount = (tx) => tx.amount != null && Number.isFinite(Number(tx.amount));
+
 export async function flushPendingCategories(settings, targetKeys, onProgress) {
     const { categoryMappings = {}, pendingCategoryTxns = {}, accountMappings = {} } =
         await chrome.storage.local.get(["categoryMappings", "pendingCategoryTxns", "accountMappings"]);
@@ -410,8 +429,13 @@ export async function flushPendingCategories(settings, targetKeys, onProgress) {
     let changed = false;
 
     for (const key of keys) {
-        const queue = pendingCategoryTxns[key];
+        let queue = pendingCategoryTxns[key];
         if (!queue?.length) continue;
+        // Amount-less rows can never import.
+        if (queue.some(tx => !hasAmount(tx))) {
+            queue = pendingCategoryTxns[key] = queue.filter(hasAmount);
+            changed = true;
+        }
         const target = appTargets(accountMappings[key]);
         if (!target.sure && !target.actual) continue;
         const bankMap = categoryMappings[getBankForKey(key)] || {};
@@ -814,6 +838,27 @@ function updateSyncSummary(summary, sessionId, key, metrics) {
 // rate is the APY un-compounded monthly (4.70% APY -> 4.60169%). SoFi "may" use
 // 1/366 in leap years; we always use 365. Verified per account, to the cent in all
 // but a few months, against a year of SoFi statements.
+// Add checkInterest results from accounts on different rate schedules, month by
+// month and day by day. A month's expected is null if any account's is.
+export function mergeInterest(lists) {
+    const months = new Map();
+    for (const r of lists.flat()) {
+        const m = months.get(r.month) ?? { month: r.month, actual: 0, expected: 0, days: new Map() };
+        m.actual += r.actual;
+        m.expected = m.expected == null || r.expected == null ? null : m.expected + r.expected;
+        for (const d of r.days) {
+            const x = m.days.get(d.date);
+            if (!x) { m.days.set(d.date, { ...d }); continue; }
+            x.balance += d.balance;
+            x.base = x.base == null || d.base == null ? null : x.base + d.base;
+            x.above += d.above;
+        }
+        months.set(r.month, m);
+    }
+    return [...months.values()].sort((a, b) => a.month.localeCompare(b.month))
+        .map((m) => ({ ...m, days: [...m.days.values()].sort((a, b) => a.date.localeCompare(b.date)) }));
+}
+
 export function checkInterest(groups, rates, { poolFrom, roundGroupsFrom } = {}) {
     const isInterest = (tx) => tx.amount > 0 && /interest/i.test(tx.imported_payee || tx.payee_name || tx.notes || "");
     const rateOf = (apy) => 12 * ((1 + apy / 100) ** (1 / 12) - 1);

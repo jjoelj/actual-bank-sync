@@ -1,5 +1,5 @@
 import { ACCOUNT_TYPES, BANK_LABELS, getBankForKey } from "./accounts.js";
-import { pacificDate, offsetDate, quarterRange, retainedQuarters, spendRetentionStart, getSyncPlan, appTargets, migrateAccountMappings, pruneDeadMappings, checkInterest } from "./utils.js";
+import { pacificDate, offsetDate, quarterRange, retainedQuarters, spendRetentionStart, getSyncPlan, appTargets, migrateAccountMappings, pruneDeadMappings, checkInterest, mergeInterest } from "./utils.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -1599,7 +1599,7 @@ function updateBankGroupAddOptions(bankId) {
   if (!container) return;
 
   const addableKeys = bankId === "sofi"
-    ? ["sofi-credit"]
+    ? ["sofi-credit", "sofi-crypto"]
     : Object.keys(ACCOUNT_TYPES).filter(k => ACCOUNT_TYPES[k].bank === bankId);
 
   const missing = addableKeys.filter(k => !addedTypes.has(k));
@@ -1732,7 +1732,7 @@ function addMappingRow(mappingKey, label, savedMapping) {
     row.remove();
     const type = getTypeForKey(mappingKey);
     if (type === "sofi-banking") {
-      const hasMoreBankingRows = !!document.querySelector('.account-row[data-row-key^="sofi-"]:not([data-row-key="sofi-credit"])');
+      const hasMoreBankingRows = !!document.querySelector('.account-row[data-row-key^="sofi-"]:not([data-row-key="sofi-credit"]):not([data-row-key="sofi-crypto"])');
       if (!hasMoreBankingRows) addedTypes.delete("sofi-banking");
     } else if (type === "capitalone-cards") {
       const hasMoreRows = !!document.querySelector('.account-row[data-row-key^="capitalone-"]');
@@ -1852,7 +1852,7 @@ function addMappingRow(mappingKey, label, savedMapping) {
 }
 
 function getTypeForKey(mappingKey) {
-  if (mappingKey.startsWith("sofi-") && mappingKey !== "sofi-credit") return "sofi-banking";
+  if (mappingKey.startsWith("sofi-") && mappingKey !== "sofi-credit" && mappingKey !== "sofi-crypto") return "sofi-banking";
   if (mappingKey.startsWith("capitalone-")) return "capitalone-cards";
   if (mappingKey.startsWith("usbank-")) return "usbank-cards";
   if (mappingKey.startsWith("wf-")) return "wf-cards";
@@ -2157,11 +2157,15 @@ async function apyVaultFolding() {
   const vaults = new Set(cachedSofiAccounts.filter(a => a.type === "Vault").map(a => actualFor(`sofi-${a.id}`)).filter(Boolean));
   if (savings) vaults.delete(savings);
   // SoFi Plus is billed to the SoFi card (or checking); its fee buys the savings rate.
-  const feeAccounts = [actualFor("sofi-credit"), ...cachedSofiAccounts.filter(a => a.type === "Checking").map(a => actualFor(`sofi-${a.id}`))].filter(Boolean);
-  return { folded: new Map(savings && vaults.size ? [[savings, [...vaults]]] : []), vaults, savings, feeAccounts };
+  const checking = cachedSofiAccounts.filter(a => a.type === "Checking").map(a => actualFor(`sofi-${a.id}`)).filter(Boolean);
+  const feeAccounts = [actualFor("sofi-credit"), ...checking].filter(Boolean);
+  // "All SoFi": savings (+ vaults), each checking, and SOFIE, each on its own rates.
+  const allSofi = [...(savings ? [[savings, ...vaults]] : []), ...checking.map(id => [id]), ...[actualFor("sofi-crypto")].filter(Boolean).map(id => [id])];
+  return { folded: new Map(savings && vaults.size ? [[savings, [...vaults]]] : []), vaults, savings, feeAccounts, allSofi };
 }
 
-let apyFolding = { folded: new Map(), vaults: new Set(), savings: null, feeAccounts: [] };
+let apyFolding = { folded: new Map(), vaults: new Set(), savings: null, feeAccounts: [], allSofi: [] };
+const ALL_SOFI = "all-sofi";
 
 // SoFi's unannounced calculation changes, read off its statements; checkInterest
 // gets the same dates. Shown in the SoFi savings rate timeline.
@@ -2190,8 +2194,9 @@ $("apy-btn").addEventListener("click", async () => {
   const sel = $("apy-account");
   const prev = sel.value;
   sel.innerHTML = "";
+  if (apyFolding.allSofi.length > 1) sel.appendChild(new Option("All SoFi", ALL_SOFI));
   for (const a of actualAccounts.filter(a => !apyFolding.vaults.has(a.id))) sel.appendChild(new Option(a.name, a.id));
-  sel.value = prev || Object.keys(apyRates).find(id => sel.querySelector(`option[value="${CSS.escape(id)}"]`)) || sel.options[0]?.value || "";
+  sel.value = prev || (apyFolding.allSofi.length > 1 ? ALL_SOFI : "") || Object.keys(apyRates).find(id => sel.querySelector(`option[value="${CSS.escape(id)}"]`)) || sel.options[0]?.value || "";
   await runApy();
 });
 $("apy-account").addEventListener("change", () => { resetApyForm(); runApy(); });
@@ -2294,16 +2299,19 @@ async function apyTransactions(ids, feeIds, force) {
 
 async function runApy({ force = false } = {}) {
   const key = $("apy-account").value;
-  const ids = [key, ...(apyFolding.folded.get(key) || [])];
+  const all = key === ALL_SOFI;
+  const groups = all ? apyFolding.allSofi : [[key, ...(apyFolding.folded.get(key) || [])]];
+  const ids = groups.flat();
   const out = $("apy-output");
   out.innerHTML = "";
   $("apy-rates").innerHTML = "";
-  const vaultNames = ids.slice(1).map(id => actualAccounts.find(a => a.id === id)?.name).filter(Boolean);
-  $("apy-folded").textContent = vaultNames.length ? `Includes ${vaultNames.join(", ")}` : "";
+  $("apy-add").hidden = all;
+  const vaultNames = (all ? ids : ids.slice(1)).map(id => actualAccounts.find(a => a.id === id)?.name).filter(Boolean);
+  $("apy-folded").textContent = vaultNames.length ? `${all ? "Each on its own rates: " : "Includes "}${vaultNames.join(", ")}` : "";
   if (!key) return out.appendChild(recEmpty(actualConfigured ? "No Actual accounts loaded." : "Connect Actual in settings first."));
 
   const { apyRates = {} } = await chrome.storage.local.get("apyRates");
-  const rates = apyRates[key] || [];
+  const rates = all ? [] : apyRates[key] || [];
   $("apy-hero").innerHTML = "";
   // Effective APY: the boost's interest rate adds to the base one (see checkInterest).
   const rateOf = (apy) => 12 * ((1 + apy / 100) ** (1 / 12) - 1);
@@ -2344,13 +2352,14 @@ async function runApy({ force = false } = {}) {
     row.appendChild(del);
     $("apy-rates").appendChild(row);
   }
-  if (!rates.length) {
+  if (!all && !rates.length) {
     $("apy-rates").appendChild(recEmpty("Add the APY you earn and the date it started. Add a new row each time it changes."));
     return out.appendChild(recEmpty("No APY history yet — add it under Rates."));
   }
 
   out.appendChild(recEmpty("Loading transactions…"));
-  const feeIds = key === apyFolding.savings ? apyFolding.feeAccounts : [];
+  const hasSavings = groups[0][0] === apyFolding.savings;
+  const feeIds = hasSavings ? apyFolding.feeAccounts : [];
   let data;
   try {
     data = await apyTransactions(ids, feeIds, force);
@@ -2373,18 +2382,24 @@ async function runApy({ force = false } = {}) {
 
   // SoFi's method changes, read off its statements (see checkInterest): group
   // rounding from Nov 2025; main and vaults tiered apart until 2026-08-03.
-  const [main, ...vaults] = data.accounts;
+  // The same rules hold for checking and SOFIE (their months match to the cent); pooling is a no-op for one account.
   const sofiRules = { poolFrom: SOFI_POOL_FROM, roundGroupsFrom: SOFI_ROUND_GROUPS_FROM };
-  const results = checkInterest([[main], vaults], rates, sofiRules).reverse();
+  let at = 0;
+  const groupTxns = groups.map(g => data.accounts.slice(at, at += g.length));
+  const check = (g, rs) => { const [main, ...vaults] = groupTxns[g]; return checkInterest([[main], vaults], rs, sofiRules); };
+  const perGroup = groups.map((g, i) => check(i, apyRates[g[0]] || []));
+  const results = mergeInterest(perGroup).reverse();
   // What Plus earned: interest paid minus the same months at the non-Plus rate,
   // which on SoFi's sheets is the tier-above rate. Months without tiers net to 0.
   // ponytail: assumes the above-cap rate is the non-Plus one, true since SoFi's Mar 2026 sheet.
   let plusGain = null;
   if (plusFees.size) {
-    const flat = rates.map(r => r.cap == null ? r : { from: r.from, apy: r.apyAbove, boost: r.boost });
-    const without = new Map(checkInterest([[main], vaults], flat, sofiRules).map(r => [r.month, r.expected]));
-    const extra = results.reduce((t, r) => t + (without.get(r.month) == null ? 0 : r.actual - without.get(r.month)), 0);
-    const paidFees = [...plusFees].filter(([m]) => results.some(r => r.month === m)).reduce((t, [, f]) => t + f, 0);
+    // Savings alone: its paid interest against itself at the non-Plus rate.
+    const savingsRates = apyRates[apyFolding.savings] || [];
+    const flat = savingsRates.map(r => r.cap == null ? r : { from: r.from, apy: r.apyAbove, boost: r.boost });
+    const without = new Map(check(0, flat).map(r => [r.month, r.expected]));
+    const extra = perGroup[0].reduce((t, r) => t + (without.get(r.month) == null ? 0 : r.actual - without.get(r.month)), 0);
+    const paidFees = [...plusFees].filter(([m]) => perGroup[0].some(r => r.month === m)).reduce((t, [, f]) => t + f, 0);
     plusGain = { extra, fees: paidFees };
   }
   if (!results.length) return out.appendChild(recEmpty("No interest payments (payee containing \"interest\") yet."));

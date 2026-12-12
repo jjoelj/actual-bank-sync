@@ -1,5 +1,5 @@
 import { autoLogin } from "../login.js";
-import { APPS, getDateChunks, getSyncPlan, refreshLastTxDates, pacificDate, parseCsvLine, openTabBackground, POLL_TIMEOUT_MS, POLL_INTERVAL_MS, reportProgress, updateLastSyncDate, updateLastSyncStats, importTransactions, logBalanceDrift, applyActualStartingBalance, onTabClose } from "../utils.js";
+import { APPS, getDateChunks, getSyncPlan, refreshLastTxDates, pacificDate, parseCsvLine, openTabBackground, POLL_TIMEOUT_MS, POLL_INTERVAL_MS, reportProgress, offsetDate, updateLastSyncDate, updateLastSyncStats, importTransactions, logBalanceDrift, applyActualStartingBalance, onTabClose } from "../utils.js";
 
 export async function syncSoFi(settings, accountMappings, options = {}) {
     console.log("SoFi: starting");
@@ -14,6 +14,7 @@ export async function syncSoFi(settings, accountMappings, options = {}) {
     // Unmapped accounts aren't in accountMappings, so this still only imports
     // accounts that have a Sure mapping. The credit card is separate and stays
     // scoped to syncKeys.
+    // SOFIE (sofi-crypto) is in the group too: its buys/sells are transfers with savings.
     const bankingKeys = allSofiKeys.filter(k => k !== "sofi-credit");
     await refreshLastTxDates(settings, lastTxDates, accountMappings, Array.from(new Set([...bankingKeys, ...syncKeys])));
     const plans = Object.fromEntries(bankingKeys.map(k => [k, getSyncPlan(lastSyncDates, syncFromDate, k, lastTxDates, accountMappings[k])]));
@@ -98,6 +99,20 @@ export async function syncSoFi(settings, accountMappings, options = {}) {
                 console.error(`SoFi account ${account.id} fetch failed:`, err.message);
             }
         }
+
+        const cryptoKey = "sofi-crypto";
+        if (accountMappings[cryptoKey] && plans[cryptoKey]) {
+            reportProgress(options, cryptoKey, 55, "Fetching transactions");
+            try {
+                const transactions = await fetchSoFiSofieTransactions(fetchStart, todayStr);
+                let balance = null;
+                try { balance = await fetchSoFiSofieBalance(); }
+                catch (err) { console.warn("SoFi SOFIE: failed to get balance:", err.message); }
+                fetchedData.push({ account: { id: "SOFIE" }, mappingKey: cryptoKey, mapped: accountMappings[cryptoKey], plan: plans[cryptoKey], transactions, balance });
+            } catch (err) {
+                console.error("SoFi SOFIE fetch failed:", err.message);
+            }
+        }
     } finally {
         chrome.tabs.remove(tab.id).catch(() => {});   // may already be closed
     }
@@ -116,7 +131,6 @@ export async function syncSoFi(settings, accountMappings, options = {}) {
     // imports finish before importing anything else — by the time the remaining
     // rows land, the rule-generated other side already exists (and our own
     // "From …" duplicate was dropped above).
-    const isToTransfer = (tx) => typeof tx.payee_name === "string" && tx.payee_name.startsWith("To ");
     const batches = fetchedData.map(data => ({
         ...data,
         toTxns: data.transactions.filter(isToTransfer),
@@ -216,6 +230,56 @@ export async function syncSoFi(settings, accountMappings, options = {}) {
             console.error("SoFi credit failed:", err.message);
         }
     }
+
+}
+
+// SoFi's own transfers say "To …"/"From …"; the crypto app's SOFIE rows don't,
+// but a sell leaves SOFIE (the "To" side) and a buy arrives (the "From" side).
+const payeeOf = (tx) => typeof tx.payee_name === "string" ? tx.payee_name : "";
+export const isToTransfer = (tx) => payeeOf(tx).startsWith("To ") || payeeOf(tx) === "SoFi Earn sell";
+export const isFromTransfer = (tx) => payeeOf(tx).startsWith("From ") || payeeOf(tx) === "SoFi Earn buy";
+
+// The feed is newest-first and mixes coins; only SOFIE rows (1 SOFIE = $1) count.
+async function fetchSoFiSofieTransactions(startDate, endDate) {
+    const url = "https://www.sofi.com/crypto/api/v1/activities?limit=500&timezone=America%2FLos_Angeles";
+    const response = await fetch(url, { headers: { accept: "application/json" }, credentials: "include" });
+    if (!response.ok) throw new Error(`SoFi crypto activities failed: ${response.status}`);
+    const json = await response.json();
+    const items = (json.groups || []).flatMap(g => g.items || []);
+    // ponytail: one page only; paging param unknown. Fail loudly if the window runs past it.
+    const oldest = items.at(-1)?.eventDateTime?.slice(0, 10);
+    if (json.nextPage && oldest >= startDate) throw new Error(`activities has more pages (nextPage=${json.nextPage}) inside the sync window`);
+    return parseSofieActivities(items).filter(t => t.date >= startDate && t.date <= endDate);
+}
+
+async function fetchSoFiSofieBalance() {
+    const response = await fetch("https://www.sofi.com/crypto/api/v1/holdings", { headers: { accept: "application/json" }, credentials: "include" });
+    if (!response.ok) throw new Error(`SoFi crypto holdings failed: ${response.status}`);
+    return parseSofieBalance(await response.json());
+}
+
+// Cents; 1 SOFIE = $1. No SOFIE holding at all means a zero balance.
+export function parseSofieBalance(json) {
+    const groups = json?.assetGroups;
+    if (!Array.isArray(groups)) throw new Error("holdings response has no assetGroups");
+    const h = groups.flatMap(g => g.holdings || []).find(h => h.symbol === "SOFIE");
+    return h ? Math.round(parseFloat(h.quantity) * 100) : 0;
+}
+
+export function parseSofieActivities(items) {
+    const out = [];
+    for (const it of items) {
+        const m = it.ui?.primaryPrice?.match(/^([+-]?)([\d,]+(?:\.\d+)?) SOFIE$/);
+        if (!m || it.status !== "COMPLETED") continue;
+        const cents = Math.round(parseFloat(m[2].replaceAll(",", "")) * 100);
+        out.push({
+            date: it.eventDateTime.slice(0, 10),
+            amount: m[1] === "-" ? -cents : cents,
+            payee_name: it.ui.primaryDescription,
+            imported_id: `sofi-crypto-${it.activityId}`,
+        });
+    }
+    return out;
 }
 
 async function fetchSoFiCreditBalance() {
@@ -260,8 +324,10 @@ async function fetchSoFiCreditTransactions(startDate, endDate) {
     return allTransactions;
 }
 
-function parseSoFiCreditCsv(csv) {
+export function parseSoFiCreditCsv(csv) {
     const lines = csv.trim().split("\n");
+    // A lapsed session gets a 200 web page, not CSV.
+    if (!lines[0].startsWith("Transaction Date,")) throw new Error(`SoFi credit export isn't CSV: ${lines[0].slice(0, 80)}`);
     if (lines.length < 2) return [];
 
     const transactions = [];
@@ -275,8 +341,8 @@ function parseSoFiCreditCsv(csv) {
 
         // Flip sign: sales are positive in CSV but should be negative in Actual (expense)
         const amount = Math.round(parseFloat(amountStr) * 100) * -1;
-        if (!postDate || !postDate.trim()) continue;
-        const date = postDate.trim();
+        const date = postDate?.trim();
+        if (!Number.isFinite(amount) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
 
         transactions.push({
             date,
@@ -416,14 +482,14 @@ function accumulateAdded(addedByKey, key, byApp = {}) {
 // Returns the per-account sum of the dropped rows: that money is in the bank
 // balance but reaches the app via the rule-created transfer instead of an
 // import, so the balance math must count it as already accounted for.
-function removeMatchedIncomingTransfers(fetchedData) {
-    const toByKey = new Map(); // `${date}|${amount}` -> [mappingKey, ...]
+export function removeMatchedIncomingTransfers(fetchedData) {
+    const toByKey = new Map(); // `${date}|${amount}` -> [{ mappingKey, tx }, ...]
     for (const { mappingKey, transactions } of fetchedData) {
         for (const tx of transactions) {
-            if (typeof tx.payee_name === "string" && tx.payee_name.startsWith("To ")) {
+            if (isToTransfer(tx)) {
                 const key = `${tx.date}|${tx.amount}`;
                 if (!toByKey.has(key)) toByKey.set(key, []);
-                toByKey.get(key).push(mappingKey);
+                toByKey.get(key).push({ mappingKey, tx });
             }
         }
     }
@@ -432,11 +498,20 @@ function removeMatchedIncomingTransfers(fetchedData) {
     for (const data of fetchedData) {
         let removed = 0;
         data.transactions = data.transactions.filter(tx => {
-            if (typeof tx.payee_name !== "string" || !tx.payee_name.startsWith("From ")) return true;
-            const candidates = toByKey.get(`${tx.date}|${-tx.amount}`);
-            const idx = candidates ? candidates.findIndex(k => k !== data.mappingKey) : -1;
+            if (!isFromTransfer(tx)) return true;
+            // The crypto app dates in another time zone: a SOFIE side can be a day off.
+            const isSofie = (t) => payeeOf(t).startsWith("SoFi Earn ");
+            let candidates, idx = -1;
+            for (const d of [0, 1, -1]) {
+                candidates = toByKey.get(`${offsetDate(tx.date, d)}|${-tx.amount}`);
+                idx = candidates ? candidates.findIndex(c => c.mappingKey !== data.mappingKey && (d === 0 || isSofie(tx) || isSofie(c.tx))) : -1;
+                if (idx >= 0) break;
+            }
             if (idx < 0) return true; // no matching "To" in another account → real inflow, keep
-            candidates.splice(idx, 1); // consume so each "To" pairs with one "From"
+            const [to] = candidates.splice(idx, 1); // consume so each "To" pairs with one "From"
+            // A SOFIE sell doesn't say where it went; this "From" row's account is where.
+            // ponytail: Checking/Savings are named by type; two savings accounts would need more.
+            if (to.tx.payee_name === "SoFi Earn sell") to.tx.payee_name = `To ${data.account.name ?? data.account.type}`;
             (droppedByKey[data.mappingKey] ||= []).push({ date: tx.date, amount: tx.amount });
             removed++;
             return false;

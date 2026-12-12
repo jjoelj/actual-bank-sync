@@ -30,6 +30,7 @@ export function getBankForKey(key) {
 export const ACCOUNT_TYPES = {
   "sofi-banking":        { label: "Banking",       bank: "sofi" },
   "sofi-credit":         { label: "Credit Card",   bank: "sofi",       optional: true },
+  "sofi-crypto":         { label: "Tokenized Deposit (SOFIE)", bank: "sofi", optional: true },
   "bilt-credit":         { label: "Blue Card",     bank: "bilt" },
   "venmo-cash":          { label: "Cash",          bank: "venmo" },
   "venmo-credit":        { label: "Credit Card",   bank: "venmo",      optional: true },
