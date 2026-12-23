@@ -244,6 +244,16 @@ try {
                 if (skip) await actual.default.internal.send("schedule/skip-next-date", { id });
             }
             result = { updated: rest.changes.length };
+        } else if (command === "clearTransferHalves") {
+            // Actual creates a transfer's other half uncleared. Clear it once the
+            // bank's side is; a half with its own bank id keeps the bank's status.
+            const byId = new Map();
+            for (const a of await actual.getAccounts()) {
+                for (const tx of await getAllTransactions(a.id)) byId.set(tx.id, tx);
+            }
+            const halves = [...byId.values()].filter((tx) => !tx.cleared && !tx.imported_id && byId.get(tx.transfer_id)?.cleared);
+            for (const tx of halves) await actual.updateTransaction(tx.id, { cleared: true });
+            result = halves.length;
         } else if (command === "applyActualSplits") {
             // Split already-imported settlements into per-expense children. Each
             // split is keyed by imported_id (the Venmo payment id the statement

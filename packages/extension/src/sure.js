@@ -1,6 +1,9 @@
+import { loadSecrets } from "./secrets.js";
+
 async function getSettings() {
-  const { sureApiKey, sureUrl } = await chrome.storage.sync.get(["sureApiKey", "sureUrl"]);
+  const { sureUrl } = await chrome.storage.sync.get("sureUrl");
   if (!sureUrl) throw new Error("Sure URL not configured");
+  const { sureApiKey } = await loadSecrets();
   if (!sureApiKey) throw new Error("Sure API key not configured");
   return { apiKey: sureApiKey, baseUrl: sureUrl.replace(/\/+$/, "") + "/api/v1" };
 }

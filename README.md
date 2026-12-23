@@ -170,6 +170,11 @@ How it works:
   (`savedLogins` in its local storage). Anything running as your Windows user
   can decrypt them, the same as the browser's own saved passwords. Saved logins
   are Windows-only.
+- **App passwords and tokens:** the Actual passwords, Sure API key and Todoist
+  token are encrypted the same way (`secrets` in local storage), without a PIN
+  because every sync needs them. They stay on this PC, so another PC needs them
+  entered again. Where DPAPI isn't available they're stored unencrypted, still
+  only on that PC.
 - **Typing:** the extension uses the `debugger` permission to send real
   keystrokes, so the bank sees normal typing. While it signs in, the browser
   shows a "started debugging this browser" bar for a few seconds. It checks

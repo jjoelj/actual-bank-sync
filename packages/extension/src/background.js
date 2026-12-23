@@ -15,6 +15,7 @@ import * as sure from "./sure.js";
 import { sendToHost, saveLogin, isUnlocked } from "./host.js";
 import { reconcileAll } from "./reconcile.js";
 import { syncSchedules } from "./schedules.js";
+import { loadSecrets } from "./secrets.js";
 import { ACCOUNT_TYPES } from "./accounts.js";
 import { pacificDate, flushPendingCategories, appTargets, migrateAccountMappings, offsetDate } from "./utils.js";
 
@@ -32,10 +33,11 @@ const OFFLINE_RETRY_MS = 30 * 60 * 1000;
 
 // ── App configuration ────────────────────────────────────────────────────────
 
-const SETTINGS_KEYS = ["sureApiKey", "sureUrl", "actualUrl", "actualPassword", "actualSyncId", "actualFilePassword"];
+const SETTINGS_KEYS = ["sureUrl", "actualUrl", "actualSyncId"];
 
-function getStoredSettings() {
-  return chrome.storage.sync.get(SETTINGS_KEYS);
+async function getStoredSettings() {
+  const { sureApiKey, actualPassword, actualFilePassword } = await loadSecrets();
+  return { ...await chrome.storage.sync.get(SETTINGS_KEYS), sureApiKey, actualPassword, actualFilePassword };
 }
 
 function sureConfigured(settings) {
@@ -171,11 +173,23 @@ async function fetchAppBalances(settings, accountMappings) {
   return appBalances;
 }
 
+// Runs at the end of every sync, even when every bank was already synced today.
+async function tidyActual(settings, options) {
+  if (!actualConfigured(settings)) return;
+  try {
+    const cleared = await sendToHost("clearTransferHalves", { settings });
+    if (cleared) console.log(`Marked ${cleared} transfer half(s) as cleared.`);
+  } catch (err) {
+    console.warn("Clearing transfer halves failed:", err.message);
+  }
+  await updateCardSchedules(settings, options);
+}
+
 // Statement amounts from Todoist. After the banks, so card balances are current;
 // never fails the sync.
 async function updateCardSchedules(settings, options) {
   const { scheduleSyncOn } = await chrome.storage.local.get("scheduleSyncOn");
-  if (!scheduleSyncOn || !actualConfigured(settings) || options.targetKeys?.length) return;
+  if (!scheduleSyncOn || options.targetKeys?.length) return;
   try {
     const { changes, skipped } = await syncSchedules(settings, { apply: true });
     for (const c of changes) console.log(`Schedule "${c.name}": ${c.skip ? `nothing due, skipped ${c.skip}` : "amount updated"}`);
@@ -251,7 +265,7 @@ async function runSync(options = {}) {
 
   if (keys.length === 0) {
     console.log("All accounts already synced today.");
-    await updateCardSchedules(settings, options);
+    await tidyActual(settings, options);
     return;
   }
 
@@ -312,7 +326,7 @@ async function runSync(options = {}) {
     }
   }
 
-  await updateCardSchedules(settings, options);
+  await tidyActual(settings, options);
 
   const { lastSyncMetrics = {}, lastSyncDates: currentSyncDates = {} } = await chrome.storage.local.get(["lastSyncMetrics", "lastSyncDates"]);
   const mappedKeys = Object.keys(accountMappings);

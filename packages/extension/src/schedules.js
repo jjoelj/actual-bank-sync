@@ -1,6 +1,7 @@
 // Copies each card's statement amount from its Todoist task note ("Pay SoFi Card",
 // label "Credit Cards") to the Actual schedule with the same name. Amounts only.
 import { sendToHost } from "./host.js";
+import { loadSecrets } from "./secrets.js";
 import { pacificDate } from "./utils.js";
 
 const TASKS_URL = "https://api.todoist.com/api/v1/tasks?label=Credit%20Cards&limit=200";
@@ -67,7 +68,7 @@ async function fetchCardTasks(token) {
 
 // Preview unless `apply`.
 export async function syncSchedules(settings, { apply = false } = {}) {
-  const { todoistToken } = await chrome.storage.local.get("todoistToken");
+  const { todoistToken } = await loadSecrets();
   if (!todoistToken) throw new Error("No Todoist token saved");
   const tasks = await fetchCardTasks(todoistToken);
   const plan = planChanges(tasks, await sendToHost("getSchedules", { settings }), pacificDate(new Date()));

@@ -1,4 +1,5 @@
 import { ACCOUNT_TYPES, BANK_LABELS, getBankForKey } from "./accounts.js";
+import { loadSecrets, saveSecrets } from "./secrets.js";
 import { pacificDate, offsetDate, quarterRange, retainedQuarters, spendRetentionStart, getSyncPlan, appTargets, migrateAccountMappings, pruneDeadMappings, checkInterest, mergeInterest } from "./utils.js";
 
 const $ = (id) => document.getElementById(id);
@@ -50,7 +51,7 @@ const KNOWN_LOCAL_KEYS = new Set([
   "venmoGroupActualId", "venmoGroupSureId", "venmoSureSplitState",
   "savedLogins", "hostProgress", "pinVault",
   "apyRates", "apyKeepPlusFee", "apyCache",
-  "todoistToken", "scheduleSyncOn",
+  "todoistToken", "scheduleSyncOn", "secrets",
 ]);
 
 const PER_ACCOUNT_KEYS = [
@@ -86,7 +87,9 @@ async function init() {
   await migrateAccountMappings();
   await purgeStaleKeys();
 
-  const settings = await chrome.storage.sync.get(["sureApiKey", "sureUrl", "actualUrl", "actualPassword", "actualSyncId", "actualFilePassword"]);
+  let secretsError = null;
+  const secrets = await loadSecrets().catch((err) => { secretsError = err; return {}; });
+  const settings = { ...await chrome.storage.sync.get(["sureUrl", "actualUrl", "actualSyncId"]), ...secrets };
   if (settings.sureUrl) $("sure-url").value = settings.sureUrl;
   if (settings.sureApiKey) $("sure-api-key").value = settings.sureApiKey;
   if (settings.actualUrl)          $("actual-url").value           = settings.actualUrl;
@@ -94,8 +97,8 @@ async function init() {
   if (settings.actualSyncId)       $("actual-sync-id").value       = settings.actualSyncId;
   if (settings.actualFilePassword) $("actual-file-password").value = settings.actualFilePassword;
 
-  const { todoistToken, scheduleSyncOn } = await chrome.storage.local.get(["todoistToken", "scheduleSyncOn"]);
-  if (todoistToken) $("todoist-token").value = todoistToken;
+  const { scheduleSyncOn } = await chrome.storage.local.get("scheduleSyncOn");
+  if (settings.todoistToken) $("todoist-token").value = settings.todoistToken;
   renderScheduleToggle(Boolean(scheduleSyncOn), Boolean(scheduleSyncOn));
 
   const { autoSyncTime } = await chrome.storage.sync.get("autoSyncTime");
@@ -111,7 +114,8 @@ async function init() {
   }
 
   const { lastSyncTime } = await chrome.storage.local.get("lastSyncTime");
-  if (lastSyncTime) showStatus(`Last synced ${formatDateTime(lastSyncTime)}`, "");
+  if (secretsError) showStatus(secretsError.message, "error");
+  else if (lastSyncTime) showStatus(`Last synced ${formatDateTime(lastSyncTime)}`, "");
 
   const { cachedSureAccounts, cachedActualAccounts, accountMappings = {}, addedAccountTypes = [] } =
     await chrome.storage.local.get(["cachedSureAccounts", "cachedActualAccounts", "accountMappings", "addedAccountTypes"]);
@@ -1130,7 +1134,8 @@ $("sure-connect-btn").addEventListener("click", async () => {
   }
   showStatus("Connecting to Sure...", "");
   try {
-    await chrome.storage.sync.set({ sureApiKey: apiKey, sureUrl });
+    await chrome.storage.sync.set({ sureUrl });
+    await saveSecrets({ sureApiKey: apiKey });
     const origin = new URL(sureUrl).origin + "/*";
     const hasPermission = await chrome.permissions.contains({ origins: [origin] });
     if (!hasPermission) {
@@ -1165,7 +1170,8 @@ $("connect-btn").addEventListener("click", async () => {
     if (res.error) throw new Error(res.error);
 
     const cleanUrl = new URL($("actual-url").value.trim()).origin;
-    await chrome.storage.sync.set({ actualUrl: cleanUrl, actualPassword: $("actual-password").value });
+    await chrome.storage.sync.set({ actualUrl: cleanUrl });
+    await saveSecrets({ actualPassword: $("actual-password").value });
     $("connect-btn").style.display = "none";
     $("budget-fields").style.display = "block";
     showStatus("Connected to Actual. Enter your budget details.", "ok");
@@ -1178,11 +1184,10 @@ $("connect-btn").addEventListener("click", async () => {
 
 $("save-settings-btn").addEventListener("click", async () => {
   await chrome.storage.sync.set({
-    actualUrl:          $("actual-url").value.trim(),
-    actualPassword:     $("actual-password").value,
-    actualSyncId:       $("actual-sync-id").value.trim(),
-    actualFilePassword: $("actual-file-password").value,
+    actualUrl:    $("actual-url").value.trim(),
+    actualSyncId: $("actual-sync-id").value.trim(),
   });
+  await saveSecrets({ actualPassword: $("actual-password").value, actualFilePassword: $("actual-file-password").value });
   actualConfigured = Boolean($("actual-url").value.trim() && $("actual-password").value && $("actual-sync-id").value.trim());
   showStatus("Settings saved. Loading accounts...", "");
   showView("accounts");
@@ -1206,7 +1211,7 @@ async function runSchedules(apply) {
   buttons.forEach(b => { b.disabled = true; });
   $("schedules-result").textContent = apply ? "Updating…" : "Checking…";
   try {
-    await chrome.storage.local.set({ todoistToken: $("todoist-token").value.trim() });
+    await saveSecrets({ todoistToken: $("todoist-token").value.trim() });
     const res = await sendMessage({ type: "SYNC_SCHEDULES", apply });
     if (res.error) throw new Error(res.error);
     const lines = [

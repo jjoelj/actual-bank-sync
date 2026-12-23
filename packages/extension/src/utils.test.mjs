@@ -45,9 +45,11 @@ console.log("pruneDeadMappings: OK");
 // Deleting transactions in the app must pull the watermark (and the sync window)
 // back — a stored date is never trusted over what the app actually reports.
 const store = {};
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: (_, fn) => fn() } } });
 globalThis.chrome = {
   storage: {
-    sync: { get: async () => ({ sureApiKey: "k", sureUrl: "https://sure.test" }) },
+    sync: { get: async () => ({ sureUrl: "https://sure.test" }) },
+    session: { get: async () => ({ secrets: { sureApiKey: "k" } }) },
     local: {
       get: async (keys) => {
         const names = typeof keys === "string" ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys ?? {});

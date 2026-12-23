@@ -22,6 +22,7 @@ export const COMMANDS = new Set([
   "applyActualSplits",
   "getSchedules",
   "setScheduleAmounts",
+  "clearTransferHalves",
 ]);
 
 export async function runCommand(settings, command, args, onProgress) {
