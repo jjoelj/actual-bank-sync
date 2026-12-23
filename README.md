@@ -112,6 +112,15 @@ To keep scheduled syncs running when no browser window is open, turn on
 Sign in to each bank once by hand, in any tab. The extension saves that login
 and uses it to sign in by itself on later syncs. See [Saved logins](#saved-logins).
 
+### 8. Card payment schedules (optional)
+
+If Todoist tasks labeled **Credit Cards** carry each card's statement amount in
+their description (e.g. `$1,234.56`), the sync can copy it to the Actual schedule
+with the same name (e.g. **Pay SoFi Card**). Add a Todoist API token under
+**Settings → Card schedules**, click **Preview**, then **Apply & turn on**. A task
+with no amount sets its schedule to $0. Completing a task early is fine: the
+schedule keeps its amount until that month's payment is in.
+
 ## SoFi internal transfers (required rule setup)
 
 SoFi posts both sides of an internal transfer (e.g. Checking → Vault) instantly:

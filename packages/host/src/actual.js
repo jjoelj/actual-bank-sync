@@ -20,6 +20,8 @@ export const COMMANDS = new Set([
   "deleteTransactionsFrom",
   "updateTransactionCategory",
   "applyActualSplits",
+  "getSchedules",
+  "setScheduleAmounts",
 ]);
 
 export async function runCommand(settings, command, args, onProgress) {

@@ -231,6 +231,11 @@ try {
             }
             await actual.updateTransaction(rest.transactionId, { category: categoryId });
             result = { ok: true };
+        } else if (command === "getSchedules") {
+            result = (await actual.getSchedules()).map(({ id, name, amount, next_date, completed }) => ({ id, name, amount, next_date, completed }));
+        } else if (command === "setScheduleAmounts") {
+            for (const { id, amount, amountOp } of rest.changes) await actual.updateSchedule(id, { amount, amountOp });
+            result = { updated: rest.changes.length };
         } else if (command === "applyActualSplits") {
             // Split already-imported settlements into per-expense children. Each
             // split is keyed by imported_id (the Venmo payment id the statement

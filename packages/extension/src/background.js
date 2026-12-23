@@ -14,6 +14,7 @@ import { syncSamsung } from "./banks/samsung.js";
 import * as sure from "./sure.js";
 import { sendToHost, saveLogin, isUnlocked } from "./host.js";
 import { reconcileAll } from "./reconcile.js";
+import { syncSchedules } from "./schedules.js";
 import { ACCOUNT_TYPES } from "./accounts.js";
 import { pacificDate, flushPendingCategories, appTargets, migrateAccountMappings, offsetDate } from "./utils.js";
 
@@ -232,6 +233,18 @@ async function runSync(options = {}) {
     if (added) console.log(`Flushed ${added} previously held transaction(s).`);
   } catch (err) {
     console.warn("Failed to flush pending categories:", err.message);
+  }
+
+  // Statement amounts from Todoist; runs even when every bank is already synced.
+  const { scheduleSyncOn } = await chrome.storage.local.get("scheduleSyncOn");
+  if (scheduleSyncOn && actualConfigured(settings) && !options.targetKeys?.length) {
+    try {
+      const { changes, skipped } = await syncSchedules(settings, { apply: true });
+      if (changes.length) console.log(`Updated card schedules: ${changes.map(c => c.name).join(", ")}`);
+      for (const s of skipped) console.warn(`Schedule "${s.name}" not updated: ${s.reason}`);
+    } catch (err) {
+      console.warn("Updating card schedules failed:", err.message);
+    }
   }
 
   if (keys.length === 0) {
@@ -523,6 +536,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     getStoredSettings()
       .then((settings) => sendToHost("getTransactions", { settings, accountId: msg.accountId, startDate: msg.startDate || "1970-01-01", endDate: "9999-12-31" }))
       .then((transactions) => sendResponse({ transactions }))
+      .catch((err) => sendResponse({ error: err.message }));
+    return true;
+  }
+
+  if (msg.type === "SYNC_SCHEDULES") {
+    getStoredSettings()
+      .then((settings) => syncSchedules(settings, { apply: msg.apply === true }))
+      .then((result) => sendResponse(result))
       .catch((err) => sendResponse({ error: err.message }));
     return true;
   }

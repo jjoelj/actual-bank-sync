@@ -33,7 +33,8 @@
     "https://*.wellsfargo.com/*",
     "https://www.barclaycardus.com/*",
     "https://cards.barclaycardus.com/*",
-    "https://messages.google.com/*"
+    "https://messages.google.com/*",
+    "https://api.todoist.com/*"
   ],
 
   "background": {

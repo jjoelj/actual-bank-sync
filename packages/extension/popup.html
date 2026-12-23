@@ -197,6 +197,23 @@
   </div>
 
   <div class="settings-section">
+    <div class="settings-section-title">Card schedules</div>
+    <div class="field-group">
+      <span class="field-label">Todoist API token</span>
+      <div class="password-wrap">
+        <input id="todoist-token" type="password" placeholder="••••••••" />
+        <button type="button" class="password-toggle" data-target="todoist-token">Show</button>
+      </div>
+    </div>
+    <div class="settings-actions">
+      <button id="schedules-preview-btn" class="btn">Preview</button>
+      <button id="schedules-apply-btn" class="btn" hidden></button>
+    </div>
+    <div id="schedules-result" class="field-note" role="status"></div>
+    <p class="field-note">Copies the amount in each Todoist "Credit Cards" task to the Actual schedule with the same name. A blank note sets it to $0.</p>
+  </div>
+
+  <div class="settings-section">
     <div class="settings-section-title">Saved logins</div>
     <button id="pin-btn" class="btn">Enter PIN</button>
     <p class="field-note">Saved bank logins unlock with your PIN once per browser session. Syncs ask for it when needed.</p>

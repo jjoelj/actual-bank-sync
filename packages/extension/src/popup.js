@@ -50,6 +50,7 @@ const KNOWN_LOCAL_KEYS = new Set([
   "venmoGroupActualId", "venmoGroupSureId", "venmoSureSplitState",
   "savedLogins", "hostProgress", "pinVault",
   "apyRates", "apyKeepPlusFee", "apyCache",
+  "todoistToken", "scheduleSyncOn",
 ]);
 
 const PER_ACCOUNT_KEYS = [
@@ -92,6 +93,10 @@ async function init() {
   if (settings.actualPassword)     $("actual-password").value      = settings.actualPassword;
   if (settings.actualSyncId)       $("actual-sync-id").value       = settings.actualSyncId;
   if (settings.actualFilePassword) $("actual-file-password").value = settings.actualFilePassword;
+
+  const { todoistToken, scheduleSyncOn } = await chrome.storage.local.get(["todoistToken", "scheduleSyncOn"]);
+  if (todoistToken) $("todoist-token").value = todoistToken;
+  renderScheduleToggle(Boolean(scheduleSyncOn), Boolean(scheduleSyncOn));
 
   const { autoSyncTime } = await chrome.storage.sync.get("autoSyncTime");
   if (autoSyncTime) $("auto-sync-time").value = autoSyncTime;
@@ -1183,6 +1188,58 @@ $("save-settings-btn").addEventListener("click", async () => {
   showView("accounts");
   await loadActualAccounts();
   loadCategories();
+});
+
+// ── Card schedules (Todoist → Actual) ──
+// "Turn on" only appears after a preview, so nothing changes unseen.
+function renderScheduleToggle(on, visible) {
+  const btn = $("schedules-apply-btn");
+  btn.hidden = !visible;
+  btn.dataset.on = on ? "1" : "";
+  btn.textContent = on ? "Turn off" : "Apply & turn on";
+}
+
+const scheduleAmount = (a) => typeof a === "object" && a ? `${formatCurrency(a.num1)}–${formatCurrency(a.num2)}` : formatCurrency(a);
+
+async function runSchedules(apply) {
+  const buttons = [$("schedules-preview-btn"), $("schedules-apply-btn")];
+  buttons.forEach(b => { b.disabled = true; });
+  $("schedules-result").textContent = apply ? "Updating…" : "Checking…";
+  try {
+    await chrome.storage.local.set({ todoistToken: $("todoist-token").value.trim() });
+    const res = await sendMessage({ type: "SYNC_SCHEDULES", apply });
+    if (res.error) throw new Error(res.error);
+    const lines = [
+      ...res.changes.map(c => `${c.name}: ${scheduleAmount(c.from)} → ${scheduleAmount(c.amount)}`),
+      ...res.skipped.map(s => `${s.name}: skipped, ${s.reason}`),
+    ];
+    if (!lines.length) lines.push(res.taskCount ? "Everything already matches." : "No \"Credit Cards\" tasks found in Todoist.");
+    if (apply) lines.unshift("Updated. This now runs with every sync.");
+    $("schedules-result").innerHTML = lines.map(escapeHtml).join("<br>");
+    return true;
+  } catch (err) {
+    $("schedules-result").textContent = `Failed: ${err.message}`;
+    return false;
+  } finally {
+    buttons.forEach(b => { b.disabled = false; });
+  }
+}
+
+$("schedules-preview-btn").addEventListener("click", async () => {
+  const ok = await runSchedules(false);
+  const { scheduleSyncOn } = await chrome.storage.local.get("scheduleSyncOn");
+  renderScheduleToggle(Boolean(scheduleSyncOn), Boolean(scheduleSyncOn) || ok);
+});
+
+$("schedules-apply-btn").addEventListener("click", async () => {
+  if ($("schedules-apply-btn").dataset.on) {
+    await chrome.storage.local.set({ scheduleSyncOn: false });
+    $("schedules-result").textContent = "Turned off. Schedules keep their current amounts.";
+    renderScheduleToggle(false, false);
+  } else if (await runSchedules(true)) {
+    await chrome.storage.local.set({ scheduleSyncOn: true });
+    renderScheduleToggle(true, true);
+  }
 });
 
 // Unlock (or set) the PIN ahead of a sync. The PIN window steals focus and
