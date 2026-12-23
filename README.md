@@ -117,8 +117,9 @@ and uses it to sign in by itself on later syncs. See [Saved logins](#saved-login
 If Todoist tasks labeled **Credit Cards** carry each card's statement amount in
 their description (e.g. `$1,234.56`), the sync can copy it to the Actual schedule
 with the same name (e.g. **Pay SoFi Card**). Add a Todoist API token under
-**Settings → Card schedules**, click **Preview**, then **Apply & turn on**. A task
-with no amount sets its schedule to $0. Completing a task early is fine: the
+**Settings → Card schedules**, click **Preview**, then **Apply & turn on**. A
+`$0.00` note skips that month's payment. A blank note sets the schedule to $0, and
+skips it if the card owes nothing within 8 days of the due date. Completing a task early is fine: the
 schedule keeps its amount until that month's payment is in.
 
 ## SoFi internal transfers (required rule setup)

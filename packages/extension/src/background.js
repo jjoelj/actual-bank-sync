@@ -171,6 +171,20 @@ async function fetchAppBalances(settings, accountMappings) {
   return appBalances;
 }
 
+// Statement amounts from Todoist. After the banks, so card balances are current;
+// never fails the sync.
+async function updateCardSchedules(settings, options) {
+  const { scheduleSyncOn } = await chrome.storage.local.get("scheduleSyncOn");
+  if (!scheduleSyncOn || !actualConfigured(settings) || options.targetKeys?.length) return;
+  try {
+    const { changes, skipped } = await syncSchedules(settings, { apply: true });
+    for (const c of changes) console.log(`Schedule "${c.name}": ${c.skip ? `nothing due, skipped ${c.skip}` : "amount updated"}`);
+    for (const s of skipped) console.warn(`Schedule "${s.name}": ${s.reason}`);
+  } catch (err) {
+    console.warn("Updating card schedules failed:", err.message);
+  }
+}
+
 async function runSync(options = {}) {
   if (syncInProgress) {
     console.log("Sync already in progress, skipping.");
@@ -235,20 +249,9 @@ async function runSync(options = {}) {
     console.warn("Failed to flush pending categories:", err.message);
   }
 
-  // Statement amounts from Todoist; runs even when every bank is already synced.
-  const { scheduleSyncOn } = await chrome.storage.local.get("scheduleSyncOn");
-  if (scheduleSyncOn && actualConfigured(settings) && !options.targetKeys?.length) {
-    try {
-      const { changes, skipped } = await syncSchedules(settings, { apply: true });
-      if (changes.length) console.log(`Updated card schedules: ${changes.map(c => c.name).join(", ")}`);
-      for (const s of skipped) console.warn(`Schedule "${s.name}" not updated: ${s.reason}`);
-    } catch (err) {
-      console.warn("Updating card schedules failed:", err.message);
-    }
-  }
-
   if (keys.length === 0) {
     console.log("All accounts already synced today.");
+    await updateCardSchedules(settings, options);
     return;
   }
 
@@ -308,6 +311,8 @@ async function runSync(options = {}) {
       sendProgress(key, null);
     }
   }
+
+  await updateCardSchedules(settings, options);
 
   const { lastSyncMetrics = {}, lastSyncDates: currentSyncDates = {} } = await chrome.storage.local.get(["lastSyncMetrics", "lastSyncDates"]);
   const mappedKeys = Object.keys(accountMappings);

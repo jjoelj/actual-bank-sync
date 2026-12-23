@@ -1210,8 +1210,8 @@ async function runSchedules(apply) {
     const res = await sendMessage({ type: "SYNC_SCHEDULES", apply });
     if (res.error) throw new Error(res.error);
     const lines = [
-      ...res.changes.map(c => `${c.name}: ${scheduleAmount(c.from)} → ${scheduleAmount(c.amount)}`),
-      ...res.skipped.map(s => `${s.name}: skipped, ${s.reason}`),
+      ...res.changes.map(c => c.skip ? `${c.name}: nothing due, skip ${c.skip}` : `${c.name}: ${scheduleAmount(c.from)} → ${scheduleAmount(c.amount)}`),
+      ...res.skipped.map(s => `${s.name}: ${s.reason}`),
     ];
     if (!lines.length) lines.push(res.taskCount ? "Everything already matches." : "No \"Credit Cards\" tasks found in Todoist.");
     if (apply) lines.unshift("Updated. This now runs with every sync.");

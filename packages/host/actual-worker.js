@@ -232,9 +232,17 @@ try {
             await actual.updateTransaction(rest.transactionId, { category: categoryId });
             result = { ok: true };
         } else if (command === "getSchedules") {
-            result = (await actual.getSchedules()).map(({ id, name, amount, next_date, completed }) => ({ id, name, amount, next_date, completed }));
+            result = [];
+            for (const { id, name, amount, next_date, completed, account } of await actual.getSchedules()) {
+                result.push({ id, name, amount, next_date, completed, balance: account ? await actual.getAccountBalance(account) : null });
+            }
         } else if (command === "setScheduleAmounts") {
-            for (const { id, amount, amountOp } of rest.changes) await actual.updateSchedule(id, { amount, amountOp });
+            for (const { id, amount, amountOp, skip } of rest.changes) {
+                await actual.updateSchedule(id, { amount, amountOp });
+                // No public API for this; it's the app's own "Skip next scheduled date".
+                // Via default: the named `internal` import stays null after init.
+                if (skip) await actual.default.internal.send("schedule/skip-next-date", { id });
+            }
             result = { updated: rest.changes.length };
         } else if (command === "applyActualSplits") {
             // Split already-imported settlements into per-expense children. Each
